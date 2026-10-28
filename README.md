@@ -1,0 +1,175 @@
+# todo-rs
+
+A lightweight, offline-first terminal task manager. todo-rs stores every task as a
+plain Markdown file on your own disk — no accounts, no cloud, no background daemon —
+and gives you a fast hybrid interface for managing them: a mouse-and-keyboard TUI for
+day-to-day use, and a scriptable CLI for everything else.
+
+todo-rs is a sibling project to [notes-rs](https://github.com/Jaiden-A836/notes-rs),
+reusing its TUI, storage and theming and adapting them for scheduled, completable tasks
+instead of free-form notes.
+
+## Installing
+
+```bash
+git clone https://github.com/Jaiden-A836/todo-rs
+cd todo-rs
+cargo build --release
+./target/release/todo-rs
+```
+
+Requires a recent stable Rust toolchain (edition 2024).
+
+## Launching
+
+```bash
+todo-rs                  # open the TUI (asks where your tasks live, the first time)
+todo-rs ~/work-tasks      # open the TUI, adding (or reopening) that folder as a root
+todo-rs --dir /tmp/demo   # open a folder for this session only, without touching config
+```
+
+## The basics
+
+Creating a task only ever requires a title — everything else (due date, time, priority,
+description, recurrence) is optional and can be added later or never at all.
+
+- **Create**: `ctrl+t` opens a new task for editing; the first line is the title.
+- **Complete / reopen**: select a task in the list and press `space`, or click its
+  `[ ]`/`[x]` checkbox. A task with a recurrence instead advances its due date and stays
+  open, so it comes back for the next cycle.
+- **Edit**: `enter` or `l` on a selected task opens it in the editor pane.
+- **Delete**: `d` moves a task to `.Trash`; `u` undoes that within a few seconds; `r`
+  restores a trashed task.
+- **Organize**: folders under each root are categories — `N`/`R`/`D` on the folder tree
+  create, rename and delete them. `#tags` typed anywhere in a task's text are a second,
+  lighter-weight way to group tasks across folders.
+
+### Scheduling a task
+
+Due date, time, priority and recurrence live in an optional block at the top of a
+task's file:
+
+```
++++
+due = "2026-11-02"
+time = "19:30"
+priority = "high"
+recur = "weekly"
++++
+
+# Water the plants
+
+Front porch too.
+```
+
+You can type this directly in the editor, or set it from the command line (see below).
+Every field is independent and optional; a task with none of them is just its title.
+
+### Sidebar views
+
+The sidebar lists, in order: **Today**, **Upcoming**, **Overdue**, **All tasks**,
+**Completed**, your folders, **Trash**, and (once any task has one) your `#tags`. Each
+shows a live count; Overdue is highlighted in red, Today in amber. Completed and
+cancelled-recurrence tasks drop out of Today/Upcoming/Overdue automatically.
+
+## Keyboard & mouse
+
+| Key | Action |
+| --- | --- |
+| `ctrl+t` | New task |
+| `ctrl+l` | Toggle preview / edit |
+| `ctrl+w` | Close tab |
+| `alt+.` / `alt+,` | Next / previous tab |
+| `1`–`9` | Jump to tab (outside the editor) |
+| `ctrl+b` | Toggle sidebar |
+| `tab` / `shift+tab` | Next / previous pane |
+| `F2` | Settings |
+| `F1` or `?` | Help |
+| `ctrl+q` / `ctrl+c` | Quit |
+
+**Task list**: `j`/`k` move, `enter`/`l` edit, `space` complete/reopen, `/` search,
+`d` trash, `u` undo, `r` restore, `m` move to folder, `s` cycle sort, `gg`/`G` top/bottom.
+
+**Folder tree**: `enter` filter, `space` fold, `N`/`R`/`D` new/rename/delete folder,
+`h`/`l` move between tree and list.
+
+**Editor**: `esc` back to list, `#…` then `tab` completes a tag, `enter` continues a
+list item, `alt+x` toggles a `- [ ]` subtask checkbox (or click it), `tab`/`shift+tab`
+nests a list item, `ctrl+click` on a `#tag` filters the list by it.
+
+Mouse: click to select, double-click to pin and edit, right-click for a context menu,
+drag to select text (copied on release) or to resize the sidebar.
+
+## CLI
+
+Every CLI command works on the same files the TUI uses, so a running TUI picks up the
+change immediately.
+
+```bash
+todo-rs new "Buy groceries"                                  # just a title
+todo-rs new "Submit report" --due friday --time 17:00 --priority high
+todo-rs new "Pay rent" --due 2026-12-01 --recur monthly
+todo-rs ls                                                    # newest first
+todo-rs ls --status overdue                                   # today | upcoming | overdue | done
+todo-rs search milk --folder groceries
+todo-rs done water-plants
+todo-rs reopen water-plants
+todo-rs cat water-plants
+todo-rs write water-plants --stdin < edited.md
+todo-rs append water-plants "- [ ] buy fertilizer"
+todo-rs trash water-plants
+todo-rs restore water-plants
+```
+
+`--due` accepts `YYYY-MM-DD`, `today`, `tomorrow`, or a weekday name (the next
+occurrence). Add `--json` before or after the subcommand for machine-readable output.
+
+### Import / export
+
+```bash
+todo-rs export --json > tasks.json      # lossless: every field, every task's full text
+todo-rs export > tasks.md               # human-readable Markdown, one block per task
+todo-rs import tasks.json               # re-create tasks from a JSON export
+todo-rs import tasks.json --overwrite   # replace tasks whose title already exists
+```
+
+Import never silently overwrites an existing task: a title that already exists in the
+target folder is skipped and reported unless `--overwrite` is given.
+
+## Storage & configuration
+
+Tasks are plain Markdown files, one per task, organized under one or more root
+folders you choose (shown as top-level entries in the sidebar). Deleting a task moves
+it to a `.Trash` folder next to it rather than deleting it outright. Saves are atomic
+and a concurrent edit becomes a conflict copy rather than lost data.
+
+- Config: `config.toml` under your OS config directory (e.g.
+  `~/.config/todo-rs/config.toml` on Linux, `~/Library/Application Support/todo-rs` on
+  macOS) — root folders, appearance, editor and theme settings. Open it from the app
+  with `F2`.
+- Session state (open tabs, filters, sort, fold state): `state.toml` under your OS
+  state/data directory.
+- `[theme]` in `config.toml` overrides any of the "Industrial Forge" palette's colors
+  by name or `#rrggbb`.
+
+## Cross-platform notes
+
+todo-rs has no platform-specific commands or hardcoded paths: folders resolve through
+`dirs`, and a terminal's color capability (truecolor / 256-color / basic / no color) is
+detected and adapted to automatically — see `todo-rs --diagnose-colors`. Mouse support,
+file watching and the editor all come from cross-platform crates (`ratatui`, `notify`,
+`crossterm`).
+
+## Limitations
+
+- No OS-level notifications; reminders are the sidebar's Today/Upcoming/Overdue counts
+  and coloring, surfaced whenever the app is open — not a background daemon.
+- Recurrence supports daily/weekly/monthly only.
+- Natural-language due dates are limited to `today`, `tomorrow` and weekday names;
+  everything else needs `YYYY-MM-DD`.
+
+## Third-party code
+
+todo-rs's foundation — including its vendored editor widget — is adapted from
+[notes-rs](https://github.com/Jaiden-A836/notes-rs), itself adapted from upstream
+projects. Full attribution and license texts are in `THIRD_PARTY_NOTICES.md`.
