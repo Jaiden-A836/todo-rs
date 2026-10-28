@@ -109,6 +109,17 @@ pub(super) fn draw_tree(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hit
                 Some(status_count(crate::task::DueStatus::Overdue)),
                 row_bg.fg(err()),
             ),
+            TreeRow::Unscheduled => (
+                "Unscheduled".into(),
+                Some(
+                    app.store
+                        .tasks
+                        .iter()
+                        .filter(|t| !t.done && t.due.is_none())
+                        .count(),
+                ),
+                row_bg,
+            ),
             TreeRow::Completed => (
                 "Completed".into(),
                 Some(app.store.tasks.iter().filter(|t| t.done).count()),
@@ -280,6 +291,7 @@ pub(super) fn draw_list(f: &mut Frame, app: &mut App, inner: Rect, hits: &mut Hi
                 Filter::Today => vec!["nothing due today".into()],
                 Filter::Upcoming => vec!["nothing scheduled".into()],
                 Filter::Overdue => vec!["nothing overdue".into()],
+                Filter::Unscheduled => vec!["every task has a date".into()],
                 Filter::Completed => vec!["nothing completed yet".into()],
                 Filter::Tag(t) => vec![format!("no tasks with #{t}")],
                 Filter::Folder(_) => vec!["empty folder".into(), "ctrl+t to create".into()],
@@ -329,7 +341,12 @@ pub(super) fn draw_list(f: &mut Frame, app: &mut App, inner: Rect, hits: &mut Hi
         let due = due_badge(task, today, now_t);
         let box_glyph = if task.done { "[x]" } else { "[ ]" };
         let pr_glyph = task.priority.map(|p| p.glyph()).unwrap_or(" ");
-        let prefix = format!("{box_glyph}{pr_glyph} ");
+        let mark = if app.selected.contains(&task.path) {
+            "●"
+        } else {
+            " "
+        };
+        let prefix = format!("{mark}{box_glyph}{pr_glyph} ");
         let title_style = if task.done {
             title_style.add_modifier(Modifier::CROSSED_OUT)
         } else {

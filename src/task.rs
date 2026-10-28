@@ -1,8 +1,22 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use chrono::{NaiveDate, NaiveTime};
 use serde::{Deserialize, Serialize};
+
+/// Stable id for a task file. Time plus a process counter, so a batch created in one
+/// instant still gets distinct ids. Persisted in frontmatter; empty until assigned.
+pub fn new_id() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let t = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    format!("{t:x}{n:x}")
+}
 
 /// Task priority, lowest to highest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,13 +110,19 @@ pub enum DueStatus {
 
 /// Structured task metadata, parsed out of a leading `+++ ... +++` TOML block. Every field is
 /// optional: a task with none of them is a bare title and round-trips with no frontmatter at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Meta {
     pub due: Option<NaiveDate>,
     pub time: Option<NaiveTime>,
     pub priority: Option<Priority>,
     pub done: bool,
     pub recur: Option<Recur>,
+    /// Empty until [`new_id`] (or a migration) assigns one.
+    pub id: String,
+    /// Unix seconds, UTC. Set when the task is marked complete; cleared on reopen.
+    pub completed_at: Option<i64>,
+    /// Unix seconds, UTC. File birth time is the fallback when this is absent.
+    pub created_at: Option<i64>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -118,6 +138,12 @@ struct RawMeta {
     done: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     recur: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completed: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created: Option<i64>,
 }
 
 fn parse_date(s: &str) -> Option<NaiveDate> {
@@ -176,16 +202,22 @@ impl Meta {
             priority: r.priority.as_deref().and_then(Priority::parse),
             done: r.done,
             recur: r.recur.as_deref().and_then(Recur::parse),
+            id: r.id.clone().unwrap_or_default(),
+            completed_at: r.completed,
+            created_at: r.created,
         }
     }
 
-    fn to_raw(self) -> RawMeta {
+    fn to_raw(&self) -> RawMeta {
         RawMeta {
             due: self.due.map(|d| d.format("%Y-%m-%d").to_string()),
             time: self.time.map(|t| t.format("%H:%M").to_string()),
             priority: self.priority.map(|p| p.as_str().to_string()),
             done: self.done,
             recur: self.recur.map(|r| r.as_str().to_string()),
+            id: (!self.id.is_empty()).then(|| self.id.clone()),
+            completed: self.completed_at,
+            created: self.created_at,
         }
     }
 }
@@ -211,7 +243,7 @@ fn split_frontmatter(text: &str) -> (Meta, &str) {
 
 /// Recomposes `meta` and `body` into file text; a default `meta` produces the bare body with
 /// no frontmatter block at all.
-pub fn compose(meta: Meta, body: &str) -> String {
+pub fn compose(meta: &Meta, body: &str) -> String {
     let raw = meta.to_raw();
     if raw == RawMeta::default() {
         return body.to_string();
@@ -237,6 +269,9 @@ pub struct Task {
     pub priority: Option<Priority>,
     pub done: bool,
     pub recur: Option<Recur>,
+    pub id: String,
+    pub completed_at: Option<i64>,
+    pub created_at: Option<i64>,
     /// Filesystem mtime after the last load/save.
     pub modified: SystemTime,
     /// Filesystem birth time; falls back to `modified` where unsupported.
@@ -260,6 +295,9 @@ impl Task {
             priority: meta.priority,
             done: meta.done,
             recur: meta.recur,
+            id: meta.id,
+            completed_at: meta.completed_at,
+            created_at: meta.created_at,
             root,
             path,
             text,
@@ -275,6 +313,9 @@ impl Task {
             priority: self.priority,
             done: self.done,
             recur: self.recur,
+            id: self.id.clone(),
+            completed_at: self.completed_at,
+            created_at: self.created_at,
         }
     }
 
@@ -283,8 +324,14 @@ impl Task {
     }
 
     /// `text` with `meta` applied in place of the current frontmatter (the body is untouched).
-    pub fn with_meta(&self, meta: Meta) -> String {
+    pub fn with_meta(&self, meta: &Meta) -> String {
         compose(meta, self.body())
+    }
+
+    /// Text after the title line. A single leading blank line (the `# title` separator) is
+    /// dropped; the rest, including tags and blank lines, is kept.
+    pub fn description(&self) -> String {
+        description_of(self.body())
     }
 
     /// First non-empty line after the title, with leading markdown markers stripped.
@@ -299,8 +346,11 @@ impl Task {
         lines.next().map(strip_markers).unwrap_or_default()
     }
 
-    /// Where this task's due date/time sits relative to `today`/`now`; `None` when it has no
-    /// due date or is already done (completed tasks drop out of the due-date views).
+    /// Where this task's due date/time sits relative to local `today`/`now`. `None` when it
+    /// has no due date or is already done.
+    ///
+    /// A date-only task stays in Today for the whole local calendar day and becomes overdue
+    /// only once that date has passed. A time on today becomes overdue once `now` is past it.
     pub fn due_status(&self, today: NaiveDate, now: NaiveTime) -> Option<DueStatus> {
         if self.done {
             return None;
@@ -350,6 +400,45 @@ pub fn title_of_text(text: &str) -> String {
 
 /// First line with content once heading markers are stripped (so `# ` alone is skipped
 /// and the text below becomes the title). Nothing → `Untitled`.
+/// Body text after the first title line. See [`Task::description`].
+pub fn description_of(body: &str) -> String {
+    let mut seen_title = false;
+    let mut out = Vec::new();
+    for line in body.lines() {
+        if !seen_title {
+            let stripped = line.trim().trim_start_matches('#').trim();
+            if stripped.is_empty() {
+                continue;
+            }
+            seen_title = true;
+            continue;
+        }
+        out.push(line);
+    }
+    let joined = out.join("\n");
+    joined.strip_prefix('\n').unwrap_or(&joined).to_string()
+}
+
+/// `# title` plus an optional description. A name-only task is a single heading line.
+pub fn body_from(title: &str, description: &str) -> String {
+    let title = title.trim();
+    let description = description.trim_end_matches('\n');
+    if description.is_empty() {
+        format!("# {title}\n")
+    } else {
+        format!("# {title}\n\n{description}\n")
+    }
+}
+
+/// One task name per nonempty line. Surrounding whitespace is trimmed; the words are kept.
+pub fn batch_names(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.trim_end_matches('\r').trim())
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 pub fn title_of(text: &str) -> String {
     let title = text
         .lines()
@@ -510,7 +599,7 @@ mod tests {
 
     #[test]
     fn plain_task_round_trips_with_no_frontmatter() {
-        let text = compose(Meta::default(), "# Buy milk\n");
+        let text = compose(&Meta::default(), "# Buy milk\n");
         assert_eq!(text, "# Buy milk\n");
         let t = SystemTime::UNIX_EPOCH;
         let task = Task::from_text(0, "/x.md".into(), text, t, t);
@@ -527,8 +616,9 @@ mod tests {
             priority: Some(Priority::High),
             done: false,
             recur: Some(Recur::Weekly),
+            ..Meta::default()
         };
-        let text = compose(meta, "# Water the plants\n\nFront porch too.\n");
+        let text = compose(&meta, "# Water the plants\n\nFront porch too.\n");
         assert!(text.starts_with("+++\n"));
         let t = SystemTime::UNIX_EPOCH;
         let task = Task::from_text(0, "/x.md".into(), text, t, t);
@@ -552,8 +642,9 @@ mod tests {
                 priority: None,
                 done,
                 recur: None,
+                ..Meta::default()
             };
-            Task::from_text(0, "/x.md".into(), compose(meta, "# T\n"), t, t)
+            Task::from_text(0, "/x.md".into(), compose(&meta, "# T\n"), t, t)
         };
         assert_eq!(
             make("2026-11-01", None, false).due_status(today, now),

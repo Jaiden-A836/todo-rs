@@ -76,6 +76,7 @@ impl App {
     pub(super) fn run_confirm(&mut self, action: ConfirmAction) {
         match action {
             ConfirmAction::Purge(p) => self.purge(p),
+            ConfirmAction::TrashMany(paths) => self.trash_many(paths),
             ConfirmAction::DeleteFolder(dir) => {
                 for i in 0..self.tabs.len() {
                     if self.tabs[i].path.starts_with(&dir) {

@@ -7,6 +7,7 @@ pub enum TreeRow {
     Today,
     Upcoming,
     Overdue,
+    Unscheduled,
     All,
     Completed,
     Folder(FolderRow),
@@ -32,6 +33,7 @@ impl TreeRow {
             | (TreeRow::Today, TreeRow::Today)
             | (TreeRow::Upcoming, TreeRow::Upcoming)
             | (TreeRow::Overdue, TreeRow::Overdue)
+            | (TreeRow::Unscheduled, TreeRow::Unscheduled)
             | (TreeRow::Completed, TreeRow::Completed) => true,
             (TreeRow::Header(a), TreeRow::Header(b)) => a == b,
             (TreeRow::Folder(a), TreeRow::Folder(b)) => a.dir == b.dir,
@@ -47,6 +49,7 @@ impl TreeRow {
             TreeRow::Today => Some(Filter::Today),
             TreeRow::Upcoming => Some(Filter::Upcoming),
             TreeRow::Overdue => Some(Filter::Overdue),
+            TreeRow::Unscheduled => Some(Filter::Unscheduled),
             TreeRow::Completed => Some(Filter::Completed),
             TreeRow::Folder(f) => Some(Filter::Folder(f.dir.clone())),
             TreeRow::Tag(t) => Some(Filter::Tag(t.path.clone())),

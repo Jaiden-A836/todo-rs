@@ -7,10 +7,11 @@ impl App {
         if self.filter == Filter::Trash {
             return;
         }
-        let Some(&idx) = self.visible.get(self.list_sel) else {
+        let targets = self.action_paths();
+        let Some(path) = targets.first().cloned() else {
             return;
         };
-        let path = self.store.tasks[idx].path.clone();
+        self.move_targets = targets;
         self.open_picker_for(path);
     }
 
@@ -58,33 +59,42 @@ impl App {
             .min(self.picker_rows.len().saturating_sub(1));
     }
 
-    pub(super) fn submit_picker(&mut self, mut task: PathBuf) {
+    pub(super) fn submit_picker(&mut self, task: PathBuf) {
         let Some(dir) = self.picker_rows.get(self.picker_sel).cloned() else {
             return;
         };
         self.overlay = Overlay::None;
-        if let Some(i) = self.tabs.iter().position(|t| t.path == task) {
-            self.save_tab(i);
-            // Saving may have renamed the file after a title change.
-            task = self.tabs[i].path.clone();
-        }
-        let Some(idx) = self.store.tasks.iter().position(|n| n.path == task) else {
-            return;
+        let targets = if self.move_targets.is_empty() {
+            vec![task]
+        } else {
+            std::mem::take(&mut self.move_targets)
         };
-        match self.store.move_task(idx, &dir) {
-            Ok(()) => {
-                let new = self.store.tasks[idx].path.clone();
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.path == task) {
-                    t.path = new;
-                }
-                self.refresh();
-                self.persist_session();
-                self.set_status(
-                    StatusKind::Info,
-                    format!("moved to {}", self.store.folder_label(&dir)),
-                );
+        let label = self.store.folder_label(&dir);
+        let mut n = 0;
+        for mut task in targets {
+            if let Some(i) = self.tabs.iter().position(|t| t.path == task) {
+                self.save_tab(i);
+                task = self.tabs[i].path.clone();
             }
-            Err(e) => self.fail("move", e),
+            let Some(idx) = self.store.tasks.iter().position(|t| t.path == task) else {
+                continue;
+            };
+            match self.store.move_task(idx, &dir) {
+                Ok(()) => {
+                    let new = self.store.tasks[idx].path.clone();
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.path == task) {
+                        t.path = new;
+                    }
+                    n += 1;
+                }
+                Err(e) => self.fail("move", e),
+            }
+        }
+        self.selected.clear();
+        self.refresh();
+        self.persist_session();
+        if n > 0 {
+            self.set_status(StatusKind::Info, format!("moved {n} to {label}"));
         }
     }
 }

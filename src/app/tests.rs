@@ -86,7 +86,12 @@ fn open_pinned(app: &mut App, name: &str) {
     app.focus = Pane::List;
     let i = list_index(app, name);
     app.select_list(i);
-    app.on_key(key(KeyCode::Enter));
+    app.pin_active();
+    app.form = None;
+    app.focus = Pane::Editor;
+    if let Some(t) = app.active_tab_mut() {
+        t.preview = false;
+    }
 }
 
 fn line(app: &App, row: usize) -> String {
@@ -262,17 +267,23 @@ fn space_in_list_toggles_completion_and_advances_recurring_due_dates() {
 }
 
 #[test]
-fn ctrl_t_from_editor_creates_a_task_in_the_current_folder() {
+fn ctrl_t_opens_a_form_and_enter_creates_a_named_task() {
     let mut f = fixture(&[("a.md", "# A\n")]);
     let app = &mut f.app;
     open_pinned(app, "a.md");
     app.on_key(ctrl('t'));
-    assert_eq!(app.store.tasks.len(), 2);
-    let tab = &app.tabs[app.active];
-    assert_eq!(tab.editor.lines.to_string(), Editor::default().template);
-    assert!(tab.pinned);
-    assert_eq!(app.focus, Pane::Editor);
-    assert_eq!(tab.editor.cursor, Index2::new(0, 2));
+    assert_eq!(app.store.tasks.len(), 1);
+    assert!(app.form.is_some());
+    type_str(app, "Buy milk");
+    app.on_key(key(KeyCode::Enter));
+    assert!(app.form.is_none());
+    assert!(app.store.tasks.iter().any(|t| t.title == "Buy milk"));
+    assert!(
+        app.store
+            .tasks
+            .iter()
+            .any(|t| t.title == "Buy milk" && !t.id.is_empty())
+    );
 }
 
 #[test]
@@ -453,6 +464,113 @@ fn highlight_setting_switches_live() {
     assert_eq!(fg_at(app, 2, 1), Some(muted()));
     app.set_choice(SettingId::Highlight, 0);
     assert_eq!(fg_at(app, 2, 1), Some(code()));
+}
+
+#[test]
+fn paste_creates_one_task_per_line_and_esc_discards() {
+    let mut f = fixture(&[]);
+    let app = &mut f.app;
+    app.on_key(key(KeyCode::Char('B')));
+    app.form_paste("Finish math homework\nStudy biology\n\nClean room\n".into());
+    let n = app
+        .form
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .filter(|r| !r.name.trim().is_empty())
+        .count();
+    assert_eq!(n, 3);
+    app.on_key(key(KeyCode::Esc));
+    assert!(app.form.is_none());
+    assert!(app.store.tasks.is_empty());
+    app.on_key(key(KeyCode::Char('B')));
+    app.form_paste("One\nTwo\n".into());
+    app.on_key(ctrl('s'));
+    assert_eq!(app.store.tasks.len(), 2);
+    let titles: Vec<_> = app.store.tasks.iter().map(|t| t.title.as_str()).collect();
+    assert!(titles.contains(&"One") && titles.contains(&"Two"));
+}
+
+#[test]
+fn selection_completes_and_date_edit_leaves_names() {
+    let mut f = fixture(&[
+        ("a.md", "# Alpha\n\nkeep a\n"),
+        ("b.md", "# Beta\n\nkeep b\n"),
+    ]);
+    let app = &mut f.app;
+    app.focus = Pane::List;
+    app.on_key(key(KeyCode::Char('V')));
+    assert_eq!(app.selected.len(), 2);
+    app.on_key(key(KeyCode::Char(' ')));
+    assert!(app.store.tasks.iter().all(|t| t.done));
+    app.on_key(key(KeyCode::Char('V')));
+    app.on_key(key(KeyCode::Char('e')));
+    type_str(app, "2026-12-01");
+    app.on_key(key(KeyCode::Enter));
+    assert!(app.store.tasks.iter().all(|t| t.due.is_some()));
+    assert!(
+        app.store
+            .tasks
+            .iter()
+            .any(|t| t.title == "Alpha" && t.description().contains("keep a"))
+    );
+    assert!(
+        app.store
+            .tasks
+            .iter()
+            .any(|t| t.title == "Beta" && t.description().contains("keep b"))
+    );
+}
+
+#[test]
+fn clearing_a_date_keeps_the_task() {
+    let mut f = fixture(&[(
+        "a.md",
+        "+++\ndue = \"2026-01-02\"\n+++\n\n# Dated\n\nbody\n",
+    )]);
+    let app = &mut f.app;
+    app.focus = Pane::List;
+    app.select_list(0);
+    app.on_key(key(KeyCode::Enter));
+    assert_eq!(app.form.as_ref().unwrap().date, "2026-01-02");
+    app.on_key(key(KeyCode::Tab));
+    app.on_key(key(KeyCode::Backspace));
+    app.on_key(key(KeyCode::Backspace));
+    app.on_key(key(KeyCode::Backspace));
+    app.on_key(key(KeyCode::Backspace));
+    app.on_key(key(KeyCode::Backspace));
+    app.on_key(key(KeyCode::Backspace));
+    app.on_key(key(KeyCode::Backspace));
+    app.on_key(key(KeyCode::Backspace));
+    app.on_key(key(KeyCode::Backspace));
+    app.on_key(key(KeyCode::Backspace));
+    assert!(app.form.as_ref().unwrap().date.is_empty());
+    app.on_key(ctrl('s'));
+    let task = &app.store.tasks[0];
+    assert_eq!(task.title, "Dated");
+    assert!(task.due.is_none());
+    assert!(task.description().contains("body"));
+}
+
+#[test]
+fn trash_many_confirms_before_deleting() {
+    let mut f = fixture(&[("a.md", "# A\n"), ("b.md", "# B\n")]);
+    let app = &mut f.app;
+    app.focus = Pane::List;
+    app.on_key(key(KeyCode::Char('V')));
+    app.on_key(key(KeyCode::Char('d')));
+    assert_eq!(app.store.tasks.len(), 2);
+    assert!(matches!(
+        app.overlay,
+        Overlay::Confirm(ConfirmAction::TrashMany(_))
+    ));
+    app.on_key(key(KeyCode::Esc));
+    assert_eq!(app.store.tasks.len(), 2);
+    app.on_key(key(KeyCode::Char('d')));
+    app.on_key(key(KeyCode::Char('y')));
+    assert!(app.store.tasks.is_empty());
+    assert_eq!(app.store.trash.len(), 2);
 }
 
 #[test]

@@ -4,56 +4,21 @@ use super::*;
 
 impl App {
     pub(super) fn new_task(&mut self) {
-        self.new_task_in(None, None);
+        self.open_new_form();
     }
 
-    /// Create a task in `dir` (default: current folder filter or first root),
-    /// optionally pre-filled with `#tag` below the title.
+    /// Open the structured editor in `dir` (default: current folder or first root),
+    /// optionally pre-filled with `#tag` in the description.
     pub(super) fn new_task_in(&mut self, dir: Option<PathBuf>, tag: Option<String>) {
-        let Some(first) = self.store.roots.first().map(|r| r.dir.clone()) else {
-            self.open_first_run();
+        self.open_new_form();
+        let Some(form) = &mut self.form else {
             return;
         };
-        let dir = dir.unwrap_or_else(|| match &self.filter {
-            Filter::Folder(d) => d.clone(),
-            _ => first,
-        });
-        let template = self.cfg.editor.template.clone();
-        match self.store.create(&dir, &template) {
-            Ok(idx) => {
-                let path = self.store.tasks[idx].path.clone();
-                let keep = match &self.filter {
-                    Filter::Folder(d) => dir.starts_with(d),
-                    Filter::Tag(t) => tag.as_deref() == Some(t.as_str()),
-                    _ => false,
-                };
-                if !keep {
-                    self.filter = Filter::All;
-                }
-                self.search_active = false;
-                self.query = single_line("");
-                self.refresh();
-                self.show_task(path, true);
-                if let Some(tag) = tag {
-                    let text = format!("{}\n\n#{tag}\n", template.trim_end_matches('\n'));
-                    if let Some(t) = self.active_tab_mut() {
-                        t.editor = EditorState::new(Lines::from(text.as_str()));
-                        t.editor.mode = EditorMode::Insert;
-                    }
-                    self.after_edit();
-                }
-                let col = template
-                    .lines()
-                    .next()
-                    .map(|l| l.chars().count())
-                    .unwrap_or(0);
-                if let Some(t) = self.active_tab_mut() {
-                    t.editor.cursor = Index2::new(0, col);
-                }
-                self.focus = Pane::Editor;
-                self.overlay = Overlay::None;
-            }
-            Err(e) => self.fail("create", e),
+        if let Some(dir) = dir {
+            form.dir = dir;
+        }
+        if let Some(tag) = tag {
+            form.description = format!("#{tag}\n");
         }
     }
 
@@ -66,8 +31,14 @@ impl App {
             self.overlay = Overlay::Confirm(ConfirmAction::Purge(path));
             return;
         }
-        let path = self.store.tasks[idx].path.clone();
-        self.trash_path(path);
+        let paths = self.action_paths();
+        if paths.len() > 1 {
+            self.overlay = Overlay::Confirm(ConfirmAction::TrashMany(paths));
+            return;
+        }
+        if let Some(path) = paths.into_iter().next() {
+            self.trash_path(path);
+        }
     }
 
     pub(super) fn trash_path(&mut self, mut path: PathBuf) {
@@ -89,7 +60,7 @@ impl App {
                     self.tabs[i].dirty = false;
                     self.close_tab(i);
                 }
-                self.last_trash = Some((trash_path, path, Instant::now()));
+                self.last_trash = Some((vec![trash_path], Instant::now()));
                 self.refresh();
                 self.set_status_ttl(
                     StatusKind::Info,
@@ -102,21 +73,24 @@ impl App {
     }
 
     pub(super) fn undo_trash(&mut self) {
-        let Some((trash_path, _, at)) = self.last_trash.take() else {
+        let Some((paths, at)) = self.last_trash.take() else {
             return;
         };
         if at.elapsed() > UNDO_TRASH_WINDOW {
             return;
         }
-        let Some(tidx) = self.store.trash.iter().position(|n| n.path == trash_path) else {
-            return;
-        };
-        match self.store.restore(tidx) {
-            Ok(()) => {
-                self.refresh();
-                self.set_status(StatusKind::Info, "restored".into());
+        let mut n = 0;
+        for trash_path in paths {
+            let Some(tidx) = self.store.trash.iter().position(|t| t.path == trash_path) else {
+                continue;
+            };
+            if self.store.restore(tidx).is_ok() {
+                n += 1;
             }
-            Err(e) => self.fail("restore", e),
+        }
+        self.refresh();
+        if n > 0 {
+            self.set_status(StatusKind::Info, format!("restored {n}"));
         }
     }
 
@@ -145,11 +119,126 @@ impl App {
         if self.filter == Filter::Trash {
             return;
         }
+        let paths = self.action_paths();
+        if paths.len() > 1 {
+            let any_open = paths
+                .iter()
+                .any(|p| self.store.tasks.iter().any(|t| &t.path == p && !t.done));
+            let mut n = 0;
+            for path in paths {
+                let Some(task) = self.store.tasks.iter().find(|t| t.path == path) else {
+                    continue;
+                };
+                if any_open && task.done {
+                    continue;
+                }
+                if !any_open && !task.done {
+                    continue;
+                }
+                self.toggle_done_path(path);
+                n += 1;
+            }
+            self.selected.clear();
+            let msg = if any_open {
+                format!("completed {n}")
+            } else {
+                format!("reopened {n}")
+            };
+            self.set_status(StatusKind::Info, msg);
+            return;
+        }
         let Some(&idx) = self.visible.get(self.list_sel) else {
             return;
         };
         let path = self.store.tasks[idx].path.clone();
         self.toggle_done_path(path);
+    }
+
+    /// Selected paths, or the cursor row when nothing is selected.
+    pub(super) fn action_paths(&self) -> Vec<PathBuf> {
+        if self.filter == Filter::Trash {
+            return Vec::new();
+        }
+        if !self.selected.is_empty() {
+            return self
+                .visible
+                .iter()
+                .filter_map(|&i| {
+                    let path = &self.store.tasks[i].path;
+                    self.selected.contains(path).then(|| path.clone())
+                })
+                .collect();
+        }
+        self.visible
+            .get(self.list_sel)
+            .map(|&i| vec![self.store.tasks[i].path.clone()])
+            .unwrap_or_default()
+    }
+
+    pub(super) fn toggle_select_current(&mut self) {
+        let Some(&idx) = self.visible.get(self.list_sel) else {
+            return;
+        };
+        let path = self.store.tasks[idx].path.clone();
+        if !self.selected.remove(&path) {
+            self.selected.insert(path);
+        }
+        self.sel_anchor = Some(self.list_sel);
+    }
+
+    pub(super) fn select_all_visible(&mut self) {
+        if self.filter == Filter::Trash {
+            return;
+        }
+        self.selected.clear();
+        for &i in &self.visible {
+            self.selected.insert(self.store.tasks[i].path.clone());
+        }
+        self.sel_anchor = Some(self.list_sel);
+        let n = self.selected.len();
+        self.set_status(StatusKind::Info, format!("{n} selected"));
+    }
+
+    pub(super) fn select_range(&mut self, from: usize, to: usize) {
+        if self.filter == Filter::Trash {
+            return;
+        }
+        let (a, b) = if from <= to { (from, to) } else { (to, from) };
+        self.selected.clear();
+        for i in a..=b {
+            if let Some(&idx) = self.visible.get(i) {
+                self.selected.insert(self.store.tasks[idx].path.clone());
+            }
+        }
+    }
+
+    pub(super) fn extend_select(&mut self, delta: isize) {
+        if self.sel_anchor.is_none() {
+            self.sel_anchor = Some(self.list_sel);
+        }
+        self.move_list(delta);
+        let anchor = self.sel_anchor.unwrap_or(self.list_sel);
+        self.select_range(anchor, self.list_sel);
+    }
+
+    pub(super) fn trash_many(&mut self, paths: Vec<PathBuf>) {
+        let mut trashed = Vec::new();
+        for path in paths {
+            let before = self.store.trash.len();
+            self.trash_path(path);
+            if self.store.trash.len() > before {
+                trashed.push(self.store.trash[0].path.clone());
+            }
+        }
+        let n = trashed.len();
+        self.last_trash = Some((trashed, Instant::now()));
+        self.selected.clear();
+        self.refresh();
+        self.set_status_ttl(
+            StatusKind::Info,
+            format!("moved {n} to trash · u undo"),
+            UNDO_TRASH_WINDOW,
+        );
     }
 
     /// Mark complete, or reopen if already done. A task with a recurrence that is marked
@@ -169,7 +258,16 @@ impl App {
         let (recur, due) = (self.store.tasks[idx].recur, self.store.tasks[idx].due);
         let result = self.store.set_meta(idx, |m| match (was_done, recur, due) {
             (false, Some(r), Some(d)) => m.due = Some(r.advance(d)),
-            _ => m.done = !was_done,
+            (false, _, _) => {
+                m.done = true;
+                if m.completed_at.is_none() {
+                    m.completed_at = Some(chrono::Utc::now().timestamp());
+                }
+            }
+            (true, _, _) => {
+                m.done = false;
+                m.completed_at = None;
+            }
         });
         match result {
             Ok(_) => {

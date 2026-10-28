@@ -18,6 +18,9 @@ impl App {
                         .on_paste_event(text, &mut self.picker_query);
                     self.refilter_picker();
                 }
+                Overlay::None if self.form.is_some() && self.focus == Pane::Editor => {
+                    self.form_paste(text);
+                }
                 Overlay::None if self.focus == Pane::Editor => {
                     if let Some(t) = self.tabs.get_mut(self.active)
                         && !t.preview
@@ -91,6 +94,7 @@ impl App {
             },
             Overlay::Menu(menu) => self.menu_key(k, menu),
             Overlay::Browse => self.browser_key(k),
+            Overlay::Batch(_) => self.batch_edit_key(k),
             Overlay::None => {}
         }
     }
@@ -130,6 +134,9 @@ impl App {
 
     /// Global chords, then the focused pane.
     fn main_key(&mut self, k: KeyEvent) {
+        if self.form.is_some() && self.focus == Pane::Editor && self.form_key(k) {
+            return;
+        }
         let in_editor = self.focus == Pane::Editor;
         if in_editor
             && matches!(k.code, KeyCode::Tab | KeyCode::BackTab)
@@ -358,9 +365,12 @@ impl App {
 
     pub(super) fn list_key(&mut self, k: KeyEvent) {
         let g = std::mem::take(&mut self.pending_g);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
-            KeyCode::Char('j') | KeyCode::Down => self.move_list(1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_list(-1),
+            KeyCode::Char('j') | KeyCode::Down if !shift => self.move_list(1),
+            KeyCode::Char('k') | KeyCode::Up if !shift => self.move_list(-1),
+            KeyCode::Char('J') | KeyCode::Down if shift => self.extend_select(1),
+            KeyCode::Char('K') | KeyCode::Up if shift => self.extend_select(-1),
             KeyCode::PageDown => self.move_list(10),
             KeyCode::PageUp => self.move_list(-10),
             KeyCode::Char('g') if g => self.select_list(0),
@@ -370,11 +380,27 @@ impl App {
                 if !self.visible.is_empty() {
                     self.select_list(self.list_sel);
                     self.pin_active();
+                    if self.filter != Filter::Trash
+                        && let Some(&idx) = self.visible.get(self.list_sel)
+                    {
+                        let path = self.active_tasks()[idx].path.clone();
+                        self.open_form_for_path(path);
+                    }
                     self.focus = Pane::Editor;
                 }
             }
             KeyCode::Char('h') | KeyCode::Left => self.focus = Pane::Tree,
             KeyCode::Char(' ') => self.toggle_done_selected(),
+            KeyCode::Char('v') => self.toggle_select_current(),
+            KeyCode::Char('V') => self.select_all_visible(),
+            KeyCode::Char('e') => self.open_batch_edit(),
+            KeyCode::Char('B') => self.open_batch_form(),
+            KeyCode::Esc => {
+                if !self.selected.is_empty() {
+                    self.selected.clear();
+                    self.sel_anchor = None;
+                }
+            }
             KeyCode::Char('/') => self.search_active = true,
             KeyCode::Char('d') => self.trash_selected(),
             KeyCode::Char('u') => self.undo_trash(),

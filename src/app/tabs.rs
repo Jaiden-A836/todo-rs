@@ -11,7 +11,7 @@ impl App {
                 self.tabs[i].pinned = true;
             }
         } else {
-            let Some((task, in_trash)) = self.task_by_path(&path) else {
+            let Some((task, _)) = self.task_by_path(&path) else {
                 return;
             };
             let text = task.text.clone();
@@ -21,7 +21,7 @@ impl App {
                 pinned: pin,
                 dirty: false,
                 last_edit: Instant::now(),
-                preview: in_trash,
+                preview: true,
                 preview_scroll: 0,
                 preview_max: 0,
             };
@@ -219,9 +219,14 @@ impl App {
         if self.tab_in_trash(self.active) {
             return;
         }
-        if let Some(t) = self.active_tab_mut() {
-            t.preview = !t.preview;
-            t.preview_scroll = 0;
+        if self.form.is_some() {
+            self.close_form();
+            return;
+        }
+        if let Some(path) = self.current_task().map(|t| t.path.clone()) {
+            self.open_form_for_path(path);
+        } else {
+            self.open_new_form();
         }
         self.popup = None;
     }

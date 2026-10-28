@@ -39,6 +39,12 @@ pub enum Reload {
     Rescan,
 }
 
+fn utc_secs(t: SystemTime) -> i64 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 fn mtime(path: &Path) -> Result<SystemTime> {
     Ok(fs::metadata(path)?.modified()?)
 }
@@ -350,8 +356,49 @@ impl Store {
     pub fn set_meta(&mut self, idx: usize, f: impl FnOnce(&mut task::Meta)) -> Result<SaveOutcome> {
         let mut meta = self.tasks[idx].meta();
         f(&mut meta);
-        let text = self.tasks[idx].with_meta(meta);
+        if meta.id.is_empty() {
+            meta.id = task::new_id();
+        }
+        if meta.created_at.is_none() {
+            meta.created_at = Some(utc_secs(self.tasks[idx].created));
+        }
+        let text = self.tasks[idx].with_meta(&meta);
         self.save(idx, &text)
+    }
+
+    /// Write a stable id (and creation time, when missing) into every task that lacks one.
+    /// The file path and Markdown body stay as they are. Safe to run more than once.
+    pub fn backfill_ids(&mut self) -> Result<usize> {
+        let mut n = 0;
+        for i in 0..self.tasks.len() {
+            if !self.tasks[i].id.is_empty() {
+                continue;
+            }
+            let path = self.tasks[i].path.clone();
+            if path.exists() && mtime(&path)? != self.tasks[i].modified {
+                bail!("task changed on disk during migration: {}", path.display());
+            }
+            let mut meta = self.tasks[i].meta();
+            let before = self.tasks[i].body().to_string();
+            meta.id = task::new_id();
+            if meta.created_at.is_none() {
+                meta.created_at = Some(utc_secs(self.tasks[i].created));
+            }
+            let text = self.tasks[i].with_meta(&meta);
+            let root = self.tasks[i].root;
+            let created = self.tasks[i].created;
+            write_atomic(&path, &text)?;
+            let modified = mtime(&path)?;
+            self.tasks[i] = Task::from_text(root, path, text, modified, created);
+            if self.tasks[i].body() != before {
+                bail!(
+                    "id migration changed the body of {}",
+                    self.tasks[i].path.display()
+                );
+            }
+            n += 1;
+        }
+        Ok(n)
     }
 
     pub fn trash(&mut self, idx: usize) -> Result<()> {
@@ -816,6 +863,24 @@ mod tests {
         );
         let i = store.create(&dir, "# ").unwrap();
         assert_eq!(store.tasks[i].path, dir.join("untitled.md"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn backfill_ids_keeps_the_body_and_is_stable() {
+        let dir = temp_dir();
+        fs::write(dir.join("keep.md"), "# Keep me\n\nnotes stay\n").unwrap();
+        let mut store = load(&dir);
+        assert!(store.tasks[0].id.is_empty());
+        assert_eq!(store.backfill_ids().unwrap(), 1);
+        let text = fs::read_to_string(dir.join("keep.md")).unwrap();
+        assert!(text.contains("Keep me"));
+        assert!(text.contains("notes stay"));
+        assert!(text.contains("id = "));
+        let id = store.tasks[0].id.clone();
+        assert!(!id.is_empty());
+        assert_eq!(store.backfill_ids().unwrap(), 0);
+        assert_eq!(store.tasks[0].id, id);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

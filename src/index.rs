@@ -151,6 +151,8 @@ pub enum Filter {
     Upcoming,
     /// Past due (date, or time today), not yet done.
     Overdue,
+    /// Incomplete tasks with no due date.
+    Unscheduled,
     Completed,
     Tag(String),
     /// Absolute directory (a root or a subfolder).
@@ -174,6 +176,7 @@ pub fn visible(
             Filter::Today => tasks[i].due_status(today, now) == Some(DueStatus::DueToday),
             Filter::Upcoming => tasks[i].due_status(today, now) == Some(DueStatus::Upcoming),
             Filter::Overdue => tasks[i].due_status(today, now) == Some(DueStatus::Overdue),
+            Filter::Unscheduled => !tasks[i].done && tasks[i].due.is_none(),
             Filter::Tag(t) => tasks[i].tags.iter().any(|tag| is_under(tag, t)),
             Filter::Folder(d) => tasks[i].path.starts_with(d),
         })
@@ -182,6 +185,15 @@ pub fn visible(
     if query.is_empty() {
         if matches!(filter, Filter::Today | Filter::Upcoming | Filter::Overdue) {
             idx.sort_by_key(|&i| (tasks[i].due, tasks[i].time));
+        } else if matches!(filter, Filter::Completed) {
+            idx.sort_by(
+                |&a, &b| match (tasks[a].completed_at, tasks[b].completed_at) {
+                    (Some(x), Some(y)) => y.cmp(&x),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => tasks[b].modified.cmp(&tasks[a].modified),
+                },
+            );
         } else {
             idx.sort_by(|&a, &b| tasks[b].modified.cmp(&tasks[a].modified));
         }
@@ -294,12 +306,10 @@ mod tests {
         let make = |due: &str, done: bool| {
             let meta = Meta {
                 due: NaiveDate::parse_from_str(due, "%Y-%m-%d").ok(),
-                time: None,
-                priority: None,
                 done,
-                recur: None,
+                ..Meta::default()
             };
-            Task::from_text(0, "/x.md".into(), compose(meta, "# T\n"), t, t)
+            Task::from_text(0, "/x.md".into(), compose(&meta, "# T\n"), t, t)
         };
         let tasks = vec![
             make("2025-12-01", false), // overdue

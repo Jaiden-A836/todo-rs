@@ -30,6 +30,7 @@ use crate::watch;
 
 mod browser;
 mod folders;
+pub(crate) mod form;
 pub use browser::{Browser, DirRow};
 pub use menu::Menu;
 pub use navigate::TreeRow;
@@ -88,6 +89,8 @@ pub struct Tab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAction {
     Purge(PathBuf),
+    /// Move these tasks to trash after the user confirms the count.
+    TrashMany(Vec<PathBuf>),
     DeleteFolder(PathBuf),
     RemoveRoot(usize),
 }
@@ -110,8 +113,10 @@ pub enum Overlay {
     None,
     Confirm(ConfirmAction),
     Prompt(PromptKind),
-    /// Move-task picker for the task at this path.
+    /// Move-task picker for the task at this path. Extra targets live in `move_targets`.
     Picker(PathBuf),
+    /// Set or clear due date/time on the listed tasks. Blank fields are left alone.
+    Batch(form::BatchEdit),
     Menu(Menu),
     /// Folder browser (add root).
     Browse,
@@ -203,8 +208,17 @@ pub struct App {
     pub browser: browser::Browser,
     /// Folder given on the command line: applied as the filter after the session restore.
     pub start_filter: Option<PathBuf>,
-    /// `(trash path, original path, when)` of the last trashed task, for `u`.
-    last_trash: Option<(PathBuf, PathBuf, Instant)>,
+    /// Trash paths from the last trash action, for `u`.
+    last_trash: Option<(Vec<PathBuf>, Instant)>,
+    /// Paths included in the open move picker.
+    move_targets: Vec<PathBuf>,
+    /// Multi-selection by task path. Empty means actions apply to the cursor row.
+    pub selected: HashSet<PathBuf>,
+    sel_anchor: Option<usize>,
+    pub form: Option<form::TaskForm>,
+    pub form_zones: Vec<form::FormZone>,
+    /// Local `YYYY-MM-DD HH:MM` of the last view refresh.
+    clock_stamp: String,
     pub focus: Pane,
     /// Navigator column shown (`Ctrl+b` / ▤ toggles).
     pub sidebar: bool,
@@ -309,6 +323,12 @@ impl App {
             browser: browser::Browser::default(),
             start_filter: None,
             last_trash: None,
+            move_targets: Vec::new(),
+            selected: HashSet::new(),
+            sel_anchor: None,
+            form: None,
+            form_zones: Vec::new(),
+            clock_stamp: String::new(),
             focus: Pane::List,
             sidebar: true,
             settings: None,
@@ -347,6 +367,7 @@ impl App {
     pub fn run(&mut self, term: &mut DefaultTerminal) -> Result<()> {
         self.restore_session();
         while !self.quit {
+            self.refresh_clock();
             term.draw(|f| self.hits = ui::draw(f, self))?;
             self.apply_cursor_shape();
             if event::poll(Duration::from_millis(100))? {
@@ -522,6 +543,7 @@ impl App {
             Filter::Upcoming => "Upcoming".to_string(),
             Filter::Overdue => "Overdue".to_string(),
             Filter::Completed => "Completed".to_string(),
+            Filter::Unscheduled => "Unscheduled".to_string(),
             Filter::Tag(t) => format!("#{t}"),
             Filter::Folder(d) => self.store.folder_label(d),
         }
@@ -580,6 +602,7 @@ impl App {
             TreeRow::Today,
             TreeRow::Upcoming,
             TreeRow::Overdue,
+            TreeRow::Unscheduled,
             TreeRow::All,
             TreeRow::Completed,
         ];
@@ -615,7 +638,11 @@ impl App {
         let (now, today) = self.now();
         let mut visible =
             index::visible(tasks, &self.filter, &query, &mut self.matcher, today, now);
-        if query.trim().is_empty() {
+        let fixed = matches!(
+            self.filter,
+            Filter::Today | Filter::Upcoming | Filter::Overdue | Filter::Completed
+        );
+        if query.trim().is_empty() && !fixed {
             match self.sort {
                 SortMode::Modified => {}
                 SortMode::Title => visible.sort_by(|&a, &b| {
@@ -641,5 +668,15 @@ impl App {
             .and_then(|c| self.visible.iter().position(|&i| i == c))
             .unwrap_or(self.list_sel)
             .min(self.visible.len().saturating_sub(1));
+    }
+
+    /// Recompute time-based views when the local minute changes, without a restart.
+    fn refresh_clock(&mut self) {
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+        if self.clock_stamp == stamp {
+            return;
+        }
+        self.clock_stamp = stamp;
+        self.refresh();
     }
 }

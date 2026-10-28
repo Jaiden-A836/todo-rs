@@ -312,7 +312,7 @@ mod tabs;
 
 use editor::{draw_editor, draw_popup};
 use navigator::{centered_text, draw_navigator};
-use overlays::{draw_browser, draw_confirm, draw_menu, draw_picker, draw_prompt};
+use overlays::{draw_batch, draw_browser, draw_confirm, draw_menu, draw_picker, draw_prompt};
 use settings::draw_settings_page;
 use status::draw_status;
 use tabs::draw_tabs;
@@ -501,5 +501,6 @@ fn draw_overlays(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hits) {
         Overlay::Picker(p) => draw_picker(f, app, area, &p, hits),
         Overlay::Menu(m) => draw_menu(f, area, &m, hits),
         Overlay::Browse => draw_browser(f, app, area, hits),
+        Overlay::Batch(edit) => draw_batch(f, app, area, &edit, hits),
     }
 }

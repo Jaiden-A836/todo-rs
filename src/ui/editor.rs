@@ -24,6 +24,10 @@ pub(super) fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, hits: &mut H
     };
     let inner = Rect::new(x, full.y, w, full.height);
     hits.editor = inner;
+    if app.form.is_some() {
+        draw_task_form(f, app, inner);
+        return;
+    }
     let Some(task) = app.current_task() else {
         centered_text(f, inner, vec!["no open tasks · ctrl+t to create".into()]);
         return;
@@ -183,5 +187,153 @@ impl tui_markdown::StyleSheet for MdStyle {
     }
     fn alert(&self, _kind: tui_markdown::AlertKind) -> Style {
         Style::new().fg(warn())
+    }
+}
+
+fn draw_task_form(f: &mut Frame, app: &mut App, area: Rect) {
+    use crate::app::form::{FormField, FormTarget, FormZone};
+    app.form_zones.clear();
+    let Some(form) = app.form.clone() else {
+        return;
+    };
+    let label = Style::new().fg(muted());
+    let value = Style::new().fg(text_primary());
+    let active = Style::new().fg(accent()).add_modifier(Modifier::BOLD);
+    let y0 = area.y;
+    let w = area.width;
+    let mut y = y0;
+    let line = |f: &mut Frame, y: u16, text: String, style: Style| {
+        if y < area.bottom() {
+            f.render_widget(
+                Span::styled(truncate(&text, w as usize), style),
+                Rect::new(area.x, y, w, 1),
+            );
+        }
+    };
+    if form.batch {
+        let n = form
+            .rows
+            .iter()
+            .filter(|r| !r.name.trim().is_empty())
+            .count();
+        line(f, y, format!(" new tasks · {n} ready"), label);
+        y += 1;
+        let room = area.bottom().saturating_sub(y + 3) as usize;
+        let start = form.row.saturating_sub(room / 2);
+        for (i, row) in form.rows.iter().enumerate().skip(start).take(room.max(1)) {
+            if y >= area.bottom() {
+                break;
+            }
+            let on = i == form.row;
+            let style = if on { active } else { value };
+            let text = if on {
+                match form.field {
+                    FormField::Name => format!(" {:>2}  {}", i + 1, row.name),
+                    FormField::Date => format!(" {:>2}  {}  date {}", i + 1, row.name, row.date),
+                    FormField::Time => format!(" {:>2}  {}  time {}", i + 1, row.name, row.time),
+                    FormField::Description => {
+                        format!(" {:>2}  {}  {}", i + 1, row.name, row.description)
+                    }
+                }
+            } else {
+                format!(" {:>2}  {}", i + 1, row.name)
+            };
+            let rect = Rect::new(area.x, y, w, 1);
+            f.render_widget(Span::styled(truncate(&text, w as usize), style), rect);
+            app.form_zones.push(FormZone {
+                rect,
+                target: FormTarget::Batch(i, if on { form.field } else { FormField::Name }),
+            });
+            y += 1;
+        }
+    } else {
+        line(
+            f,
+            y,
+            if form.existing.is_some() {
+                " edit task".into()
+            } else {
+                " new task".into()
+            },
+            label,
+        );
+        y += 1;
+        let fields = [
+            (FormField::Name, "name", form.name.as_str(), false),
+            (FormField::Date, "date", form.date.as_str(), true),
+            (FormField::Time, "time", form.time.as_str(), true),
+            (
+                FormField::Description,
+                "description",
+                form.description.as_str(),
+                true,
+            ),
+        ];
+        for (field, name, text, optional) in fields {
+            if y >= area.bottom() {
+                break;
+            }
+            let on = form.field == field;
+            let shown = if text.is_empty() {
+                if optional { "optional" } else { "" }
+            } else {
+                text
+            };
+            let style = if on {
+                active
+            } else if text.is_empty() {
+                label
+            } else {
+                value
+            };
+            let text = format!(" {name:<12} {shown}");
+            let h = if field == FormField::Description {
+                3u16.min(area.bottom().saturating_sub(y))
+            } else {
+                1
+            };
+            let rect = Rect::new(area.x, y, w, h.max(1));
+            f.render_widget(
+                Span::styled(truncate(&text, w as usize), style),
+                Rect::new(area.x, y, w, 1),
+            );
+            app.form_zones.push(FormZone {
+                rect,
+                target: FormTarget::Field(field),
+            });
+            y += h;
+        }
+    }
+    if let Some(message) = &form.error {
+        line(f, y, format!(" {message}"), Style::new().fg(err()));
+        y += 1;
+    }
+    if y < area.bottom() {
+        let hint = if form.batch {
+            " enter new row · ctrl+enter save · esc cancel"
+        } else if form.field == FormField::Description {
+            " enter newline · ctrl+enter save · esc cancel"
+        } else {
+            " enter save · tab next field · esc cancel"
+        };
+        line(f, y, hint.into(), label);
+        y += 1;
+    }
+    if y < area.bottom() {
+        let save = Rect::new(area.x, y, 8.min(w), 1);
+        let cancel = Rect::new(area.x + 9, y, 8.min(w.saturating_sub(9)), 1);
+        f.render_widget(
+            Span::styled(" save ", Style::new().fg(background()).bg(accent())),
+            save,
+        );
+        f.render_widget(Span::styled(" cancel ", label), cancel);
+        app.form_zones.push(FormZone {
+            rect: save,
+            target: FormTarget::Save,
+        });
+        app.form_zones.push(FormZone {
+            rect: cancel,
+            target: FormTarget::Cancel,
+        });
     }
 }

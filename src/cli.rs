@@ -177,6 +177,7 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
         bail!("no tasks folder configured: run `todo-rs` once or pass --dir");
     }
     let mut store = Store::load(&cfg.roots)?;
+    store.backfill_ids()?;
     match cmd {
         Cmd::Ls {
             tag,
@@ -260,12 +261,15 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
             let body = if stdin { Some(read_stdin()?) } else { None };
             let body_text = new_text(title.as_deref(), &tags, body.as_deref());
             let text = task::compose(
-                task::Meta {
+                &task::Meta {
                     due,
                     time,
                     priority,
                     done: false,
                     recur,
+                    id: task::new_id(),
+                    created_at: Some(chrono::Utc::now().timestamp()),
+                    ..task::Meta::default()
                 },
                 &body_text,
             );
@@ -274,12 +278,20 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
         }
         Cmd::Done { task } => {
             let i = find(&store, &task)?;
-            store.set_meta(i, |m| m.done = true)?;
+            store.set_meta(i, |m| {
+                m.done = true;
+                if m.completed_at.is_none() {
+                    m.completed_at = Some(chrono::Utc::now().timestamp());
+                }
+            })?;
             emit(&store, i, json, |id| format!("completed {id}"))
         }
         Cmd::Reopen { task } => {
             let i = find(&store, &task)?;
-            store.set_meta(i, |m| m.done = false)?;
+            store.set_meta(i, |m| {
+                m.done = false;
+                m.completed_at = None;
+            })?;
             emit(&store, i, json, |id| format!("reopened {id}"))
         }
         Cmd::Write { task, stdin: _ } => {

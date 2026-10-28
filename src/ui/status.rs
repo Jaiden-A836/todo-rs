@@ -78,6 +78,12 @@ pub(super) fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits)
         format!("{n} {}", if n == 1 { "task" } else { "tasks" })
     };
     left.push(seg(count, dim_s).shrink(4, vec![n.to_string()]));
+    if !app.selected.is_empty() {
+        left.push(seg(
+            format!("{} selected", app.selected.len()),
+            Style::new().fg(accent()),
+        ));
+    }
     if app.filter == Filter::Trash {
         left.push(seg("r restore · d delete", dim_s).shrink(3, vec!["r · d".into()]));
     } else {

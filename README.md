@@ -33,7 +33,10 @@ todo-rs --dir /tmp/demo   # open a folder for this session only, without touchin
 Creating a task only ever requires a title — everything else (due date, time, priority,
 description, recurrence) is optional and can be added later or never at all.
 
-- **Create**: `ctrl+t` opens a new task for editing; the first line is the title.
+- **Create**: `ctrl+t` opens a task form on the name field. Type a name and press
+  `enter` — date, time, and description are optional. `tab` moves between fields.
+  Paste several lines (or press `B`) to create one task per line; `ctrl+enter` saves
+  the batch and `esc` cancels it.
 - **Complete / reopen**: select a task in the list and press `space`, or click its
   `[ ]`/`[x]` checkbox. A task with a recurrence instead advances its due date and stays
   open, so it comes back for the next cycle.
@@ -67,10 +70,14 @@ Every field is independent and optional; a task with none of them is just its ti
 
 ### Sidebar views
 
-The sidebar lists, in order: **Today**, **Upcoming**, **Overdue**, **All tasks**,
-**Completed**, your folders, **Trash**, and (once any task has one) your `#tags`. Each
-shows a live count; Overdue is highlighted in red, Today in amber. Completed and
-cancelled-recurrence tasks drop out of Today/Upcoming/Overdue automatically.
+The sidebar lists, in order: **Today**, **Upcoming**, **Overdue**, **Unscheduled**,
+**All tasks**, **Completed**, your folders, **Trash**, and (once any task has one)
+your `#tags`. These are views over the same tasks, not copies. Each shows a live
+count; Overdue is highlighted in red, Today in amber. A date-only task stays in
+Today until that local date has passed. A task with a time today moves to Overdue
+once that time has passed. Completed and cancelled-recurrence tasks drop out of
+Today/Upcoming/Overdue automatically. Unscheduled is every incomplete task with no
+due date. A task in a folder still appears in Today when it is due today.
 
 ## Keyboard & mouse
 
@@ -87,15 +94,20 @@ cancelled-recurrence tasks drop out of Today/Upcoming/Overdue automatically.
 | `F1` or `?` | Help |
 | `ctrl+q` / `ctrl+c` | Quit |
 
-**Task list**: `j`/`k` move, `enter`/`l` edit, `space` complete/reopen, `/` search,
-`d` trash, `u` undo, `r` restore, `m` move to folder, `s` cycle sort, `gg`/`G` top/bottom.
+**Task list**: `j`/`k` move, `enter`/`l` edit the structured fields, `space`
+complete/reopen, `v` select, `V` select all visible, `J`/`K` extend the selection,
+`e` set date/time on the selection (blank fields are left alone; `alt+d` / `alt+t`
+clear them), `/` search, `d` trash (confirms when several are selected), `u` undo,
+`r` restore, `m` move to folder, `B` batch create, `s` cycle sort, `gg`/`G` top/bottom.
 
 **Folder tree**: `enter` filter, `space` fold, `N`/`R`/`D` new/rename/delete folder,
 `h`/`l` move between tree and list.
 
-**Editor**: `esc` back to list, `#…` then `tab` completes a tag, `enter` continues a
-list item, `alt+x` toggles a `- [ ]` subtask checkbox (or click it), `tab`/`shift+tab`
-nests a list item, `ctrl+click` on a `#tag` filters the list by it.
+**Task form**: `tab` / `shift+tab` move between name, date, time, and description.
+`enter` saves from name, date, or time (a name alone is enough) and inserts a newline
+in the description. `ctrl+enter` saves from any field. `esc` cancels. In a batch,
+`enter` adds a row and `ctrl+enter` creates every nonempty row. Invalid dates and
+times are reported and nothing is written.
 
 Mouse: click to select, double-click to pin and edit, right-click for a context menu,
 drag to select text (copied on release) or to resize the sidebar.
@@ -110,7 +122,7 @@ todo-rs new "Buy groceries"                                  # just a title
 todo-rs new "Submit report" --due friday --time 17:00 --priority high
 todo-rs new "Pay rent" --due 2026-12-01 --recur monthly
 todo-rs ls                                                    # newest first
-todo-rs ls --status overdue                                   # today | upcoming | overdue | done
+todo-rs ls --status overdue                                   # today | upcoming | overdue | unscheduled | done
 todo-rs search milk --folder groceries
 todo-rs done water-plants
 todo-rs reopen water-plants

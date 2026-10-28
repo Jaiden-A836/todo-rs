@@ -1,0 +1,889 @@
+//! Structured task form: one task (name, date, time, description) or a batch of names.
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FormField {
+    Name,
+    Date,
+    Time,
+    Description,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BatchRow {
+    pub name: String,
+    pub date: String,
+    pub time: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TaskForm {
+    /// `None` while the task has not been written yet.
+    pub existing: Option<PathBuf>,
+    pub dir: PathBuf,
+    pub name: String,
+    pub date: String,
+    pub time: String,
+    pub description: String,
+    pub field: FormField,
+    pub cursor: usize,
+    pub error: Option<String>,
+    pub batch: bool,
+    pub rows: Vec<BatchRow>,
+    pub row: usize,
+    /// Preserved when editing; the form does not ask for these.
+    pub priority: Option<task::Priority>,
+    pub recur: Option<task::Recur>,
+    pub done: bool,
+    pub id: String,
+    pub completed_at: Option<i64>,
+    pub created_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FormTarget {
+    Field(FormField),
+    Batch(usize, FormField),
+    Save,
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FormZone {
+    pub rect: Rect,
+    pub target: FormTarget,
+}
+
+impl TaskForm {
+    fn blank(dir: PathBuf) -> Self {
+        Self {
+            existing: None,
+            dir,
+            name: String::new(),
+            date: String::new(),
+            time: String::new(),
+            description: String::new(),
+            field: FormField::Name,
+            cursor: 0,
+            error: None,
+            batch: false,
+            rows: vec![BatchRow::empty()],
+            row: 0,
+            priority: None,
+            recur: None,
+            done: false,
+            id: String::new(),
+            completed_at: None,
+            created_at: None,
+        }
+    }
+}
+
+impl BatchRow {
+    fn empty() -> Self {
+        Self {
+            name: String::new(),
+            date: String::new(),
+            time: String::new(),
+            description: String::new(),
+        }
+    }
+
+    fn from_name(name: String) -> Self {
+        Self {
+            name,
+            ..Self::empty()
+        }
+    }
+}
+
+impl App {
+    fn task_dir(&self) -> Option<PathBuf> {
+        let first = self.store.roots.first().map(|r| r.dir.clone())?;
+        Some(match &self.filter {
+            Filter::Folder(d) => d.clone(),
+            _ => first,
+        })
+    }
+
+    pub(super) fn open_new_form(&mut self) {
+        let Some(dir) = self.task_dir() else {
+            self.open_first_run();
+            return;
+        };
+        self.form = Some(TaskForm::blank(dir));
+        self.form_zones.clear();
+        self.focus = Pane::Editor;
+        self.overlay = Overlay::None;
+        self.search_active = false;
+    }
+
+    pub(super) fn open_batch_form(&mut self) {
+        self.open_new_form();
+        if let Some(form) = &mut self.form {
+            form.batch = true;
+        }
+    }
+
+    pub(super) fn open_form_for_path(&mut self, path: PathBuf) {
+        let Some((task, in_trash)) = self.task_by_path(&path) else {
+            return;
+        };
+        if in_trash {
+            return;
+        }
+        let dir = task
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let mut form = TaskForm::blank(dir);
+        form.existing = Some(path);
+        form.name = task.title.clone();
+        form.cursor = form.name.len();
+        form.date = task
+            .due
+            .map(|d| d.format("%Y-%m-%d").to_string())
+            .unwrap_or_default();
+        form.time = task
+            .time
+            .map(|t| t.format("%H:%M").to_string())
+            .unwrap_or_default();
+        form.description = task.description();
+        form.priority = task.priority;
+        form.recur = task.recur;
+        form.done = task.done;
+        form.id = task.id.clone();
+        form.completed_at = task.completed_at;
+        form.created_at = task.created_at;
+        self.form = Some(form);
+        self.form_zones.clear();
+        self.focus = Pane::Editor;
+        self.search_active = false;
+    }
+
+    pub(super) fn close_form(&mut self) {
+        self.form = None;
+        self.form_zones.clear();
+        self.focus = Pane::List;
+    }
+
+    /// `true` when the key was consumed by the form.
+    pub(super) fn form_key(&mut self, k: KeyEvent) -> bool {
+        if self.form.is_none() {
+            return false;
+        }
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Esc => {
+                self.close_form();
+                true
+            }
+            KeyCode::Tab => {
+                self.form_move(1);
+                true
+            }
+            KeyCode::BackTab => {
+                self.form_move(-1);
+                true
+            }
+            KeyCode::Enter if ctrl => {
+                self.save_form();
+                true
+            }
+            KeyCode::Char('s') if ctrl => {
+                self.save_form();
+                true
+            }
+            KeyCode::Enter => {
+                self.form_enter();
+                true
+            }
+            KeyCode::Backspace => {
+                self.form_backspace();
+                true
+            }
+            KeyCode::Delete => {
+                self.form_delete();
+                true
+            }
+            KeyCode::Left => {
+                self.form_shift_cursor(-1);
+                true
+            }
+            KeyCode::Right => {
+                self.form_shift_cursor(1);
+                true
+            }
+            KeyCode::Up if self.form.as_ref().is_some_and(|f| f.batch) => {
+                self.form_shift_row(-1);
+                true
+            }
+            KeyCode::Down if self.form.as_ref().is_some_and(|f| f.batch) => {
+                self.form_shift_row(1);
+                true
+            }
+            KeyCode::Char(c)
+                if !k.modifiers.contains(KeyModifiers::CONTROL)
+                    && !k.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                self.form_insert(c);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn form_paste(&mut self, text: String) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        form.error = None;
+        let multiline = text.contains('\n') || text.contains('\r');
+        if !form.batch && (multiline || form.field == FormField::Name && multiline) {
+            let mut names = Vec::new();
+            if !form.name.trim().is_empty() && form.field == FormField::Name {
+                names.push(form.name.trim().to_string());
+            }
+            names.extend(task::batch_names(&text));
+            if names.is_empty() {
+                return;
+            }
+            form.batch = true;
+            form.rows = names.into_iter().map(BatchRow::from_name).collect();
+            form.row = form.rows.len() - 1;
+            form.field = FormField::Name;
+            form.cursor = form.rows[form.row].name.len();
+            return;
+        }
+        if form.batch && multiline && form.field == FormField::Name {
+            let extra = task::batch_names(&text);
+            if extra.is_empty() {
+                return;
+            }
+            let at = form.row;
+            let current_empty = form.rows.get(at).is_some_and(|r| r.name.trim().is_empty());
+            if current_empty {
+                form.rows.remove(at);
+                for (i, name) in extra.into_iter().enumerate() {
+                    form.rows.insert(at + i, BatchRow::from_name(name));
+                }
+                form.row = at + form.rows.len().saturating_sub(at) - 1;
+            } else {
+                for (i, name) in extra.into_iter().enumerate() {
+                    form.rows.insert(at + 1 + i, BatchRow::from_name(name));
+                }
+                form.row = at + 1;
+            }
+            if let Some(row) = form.rows.get(form.row) {
+                form.cursor = row.name.len();
+            }
+            return;
+        }
+        for c in text.chars() {
+            if c == '\r' {
+                continue;
+            }
+            if c == '\n' {
+                if form.field == FormField::Description {
+                    with_field(form, |text, cursor| insert_at(text, cursor, '\n'));
+                }
+                continue;
+            }
+            if c.is_control() {
+                continue;
+            }
+            with_field(form, |text, cursor| insert_at(text, cursor, c));
+        }
+    }
+
+    fn form_enter(&mut self) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        form.error = None;
+        if form.batch {
+            if form.field == FormField::Description {
+                with_field(form, |text, cursor| insert_at(text, cursor, '\n'));
+                return;
+            }
+            if form.field == FormField::Name {
+                let at = form.row + 1;
+                form.rows.insert(at, BatchRow::empty());
+                form.row = at;
+                form.cursor = 0;
+            }
+            return;
+        }
+        if form.field == FormField::Description {
+            with_field(form, |text, cursor| insert_at(text, cursor, '\n'));
+            return;
+        }
+        // Name, date, and time: Enter saves. A name alone is enough.
+        self.save_form();
+    }
+
+    fn form_insert(&mut self, c: char) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        if c.is_control() {
+            return;
+        }
+        form.error = None;
+        with_field(form, |text, cursor| insert_at(text, cursor, c));
+    }
+
+    fn form_backspace(&mut self) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        form.error = None;
+        with_field(form, |text, cursor| {
+            if *cursor == 0 {
+                return;
+            }
+            let prev = prev_boundary(text, *cursor);
+            text.drain(prev..*cursor);
+            *cursor = prev;
+        });
+    }
+
+    fn form_delete(&mut self) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        form.error = None;
+        with_field(form, |text, cursor| {
+            if *cursor >= text.len() {
+                return;
+            }
+            let next = next_boundary(text, *cursor);
+            text.drain(*cursor..next);
+        });
+    }
+
+    fn form_shift_cursor(&mut self, delta: isize) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        let text = current_text(form);
+        if delta < 0 {
+            form.cursor = prev_boundary(text, form.cursor);
+        } else {
+            form.cursor = next_boundary(text, form.cursor);
+        }
+    }
+
+    fn form_shift_row(&mut self, delta: isize) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        if form.rows.is_empty() {
+            return;
+        }
+        let n = form.rows.len() as isize;
+        form.row = (form.row as isize + delta).clamp(0, n - 1) as usize;
+        let len = current_text(form).len();
+        form.cursor = form.cursor.min(len);
+    }
+
+    fn form_move(&mut self, delta: isize) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        if form.batch {
+            const FIELDS: [FormField; 4] = [
+                FormField::Name,
+                FormField::Date,
+                FormField::Time,
+                FormField::Description,
+            ];
+            let i = FIELDS.iter().position(|f| *f == form.field).unwrap_or(0) as isize;
+            let mut i = i + delta;
+            let mut row = form.row as isize;
+            if i >= FIELDS.len() as isize {
+                i = 0;
+                row += 1;
+            } else if i < 0 {
+                i = FIELDS.len() as isize - 1;
+                row -= 1;
+            }
+            if form.rows.is_empty() {
+                return;
+            }
+            let n = form.rows.len() as isize;
+            if row < 0 || row >= n {
+                return;
+            }
+            form.row = row as usize;
+            form.field = FIELDS[i as usize];
+        } else {
+            const FIELDS: [FormField; 4] = [
+                FormField::Name,
+                FormField::Date,
+                FormField::Time,
+                FormField::Description,
+            ];
+            let i = FIELDS.iter().position(|f| *f == form.field).unwrap_or(0) as isize;
+            let n = FIELDS.len() as isize;
+            let i = (i + delta).rem_euclid(n) as usize;
+            form.field = FIELDS[i];
+        }
+        form.cursor = current_text(form).len();
+    }
+
+    pub(super) fn form_click(&mut self, target: FormTarget) {
+        match target {
+            FormTarget::Save => self.save_form(),
+            FormTarget::Cancel => self.close_form(),
+            FormTarget::Field(field) => {
+                if let Some(form) = &mut self.form {
+                    form.field = field;
+                    form.cursor = current_text(form).len();
+                }
+            }
+            FormTarget::Batch(row, field) => {
+                if let Some(form) = &mut self.form {
+                    form.batch = true;
+                    form.row = row.min(form.rows.len().saturating_sub(1));
+                    form.field = field;
+                    form.cursor = current_text(form).len();
+                }
+            }
+        }
+        self.focus = Pane::Editor;
+    }
+
+    fn save_form(&mut self) {
+        let Some(form) = self.form.clone() else {
+            return;
+        };
+        if form.batch {
+            self.save_batch(form);
+        } else {
+            self.save_single(form);
+        }
+    }
+
+    fn save_single(&mut self, form: TaskForm) {
+        let name = form.name.trim();
+        if name.is_empty() {
+            self.form_error("name is required");
+            return;
+        }
+        let due = match parse_optional_date(&form.date) {
+            Ok(d) => d,
+            Err(e) => {
+                self.form_error(e);
+                return;
+            }
+        };
+        let time = match parse_optional_time(&form.time) {
+            Ok(t) => t,
+            Err(e) => {
+                self.form_error(e);
+                return;
+            }
+        };
+        let mut meta = task::Meta {
+            due,
+            time,
+            priority: form.priority,
+            done: form.done,
+            recur: form.recur,
+            id: form.id.clone(),
+            completed_at: form.completed_at,
+            created_at: form.created_at,
+        };
+        if meta.id.is_empty() {
+            meta.id = task::new_id();
+        }
+        if meta.created_at.is_none() {
+            meta.created_at = Some(chrono::Utc::now().timestamp());
+        }
+        let body = task::body_from(name, &form.description);
+        let text = task::compose(&meta, &body);
+        let result = if let Some(path) = &form.existing {
+            let Some(idx) = self.store.tasks.iter().position(|t| &t.path == path) else {
+                self.form_error("task is no longer in the list");
+                return;
+            };
+            self.store.save(idx, &text).map(|o| (o, idx))
+        } else {
+            self.store
+                .create(&form.dir, &text)
+                .map(|idx| (SaveOutcome::Saved, idx))
+        };
+        match result {
+            Ok((SaveOutcome::Saved, idx)) => {
+                let path = self.store.tasks[idx].path.clone();
+                self.form = None;
+                self.form_zones.clear();
+                self.show_task(path, true);
+                self.focus = Pane::List;
+                self.set_status(StatusKind::Info, "saved".into());
+            }
+            Ok((SaveOutcome::Conflict(p), _)) => {
+                self.form = None;
+                self.refresh();
+                self.set_status(
+                    StatusKind::Conflict,
+                    format!("saved a copy · {}", p.display()),
+                );
+            }
+            Err(e) => self.form_error(format!("{e}")),
+        }
+    }
+
+    fn save_batch(&mut self, form: TaskForm) {
+        let mut built = Vec::new();
+        for (i, row) in form.rows.iter().enumerate() {
+            if row.name.trim().is_empty()
+                && row.date.trim().is_empty()
+                && row.time.trim().is_empty()
+                && row.description.trim().is_empty()
+            {
+                continue;
+            }
+            if row.name.trim().is_empty() {
+                self.form_error(format!("row {} needs a name", i + 1));
+                return;
+            }
+            let due = match parse_optional_date(&row.date) {
+                Ok(d) => d,
+                Err(e) => {
+                    self.form_error(format!("row {}: {e}", i + 1));
+                    return;
+                }
+            };
+            let time = match parse_optional_time(&row.time) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.form_error(format!("row {}: {e}", i + 1));
+                    return;
+                }
+            };
+            built.push((
+                row.name.trim().to_string(),
+                due,
+                time,
+                row.description.clone(),
+            ));
+        }
+        if built.is_empty() {
+            self.form_error("nothing to create");
+            return;
+        }
+        let n = built.len();
+        let mut created = Vec::new();
+        for (name, due, time, description) in built {
+            let meta = task::Meta {
+                due,
+                time,
+                id: task::new_id(),
+                created_at: Some(chrono::Utc::now().timestamp()),
+                ..task::Meta::default()
+            };
+            let text = task::compose(&meta, &task::body_from(&name, &description));
+            match self.store.create(&form.dir, &text) {
+                Ok(idx) => created.push(self.store.tasks[idx].path.clone()),
+                Err(e) => {
+                    self.rollback_created(&created);
+                    self.form_error(format!("create failed ({e}); batch was not kept"));
+                    return;
+                }
+            }
+        }
+        self.form = None;
+        self.form_zones.clear();
+        self.refresh();
+        self.focus = Pane::List;
+        self.set_status(StatusKind::Info, format!("created {n} tasks"));
+    }
+
+    fn rollback_created(&mut self, paths: &[PathBuf]) {
+        for path in paths.iter().rev() {
+            let Some(idx) = self.store.tasks.iter().position(|t| &t.path == path) else {
+                continue;
+            };
+            if self.store.trash(idx).is_ok() {
+                let _ = self.store.purge(0);
+            }
+        }
+    }
+
+    fn form_error(&mut self, msg: impl Into<String>) {
+        if let Some(form) = &mut self.form {
+            form.error = Some(msg.into());
+        }
+    }
+}
+
+fn with_field(form: &mut TaskForm, f: impl FnOnce(&mut String, &mut usize)) {
+    let TaskForm {
+        name,
+        date,
+        time,
+        description,
+        cursor,
+        field,
+        batch,
+        rows,
+        row,
+        ..
+    } = form;
+    let text = if *batch {
+        let Some(line) = rows.get_mut(*row) else {
+            return;
+        };
+        match *field {
+            FormField::Name => &mut line.name,
+            FormField::Date => &mut line.date,
+            FormField::Time => &mut line.time,
+            FormField::Description => &mut line.description,
+        }
+    } else {
+        match *field {
+            FormField::Name => name,
+            FormField::Date => date,
+            FormField::Time => time,
+            FormField::Description => description,
+        }
+    };
+    f(text, cursor);
+}
+
+fn current_text(form: &TaskForm) -> &str {
+    if form.batch {
+        let Some(row) = form.rows.get(form.row) else {
+            return "";
+        };
+        match form.field {
+            FormField::Name => &row.name,
+            FormField::Date => &row.date,
+            FormField::Time => &row.time,
+            FormField::Description => &row.description,
+        }
+    } else {
+        match form.field {
+            FormField::Name => &form.name,
+            FormField::Date => &form.date,
+            FormField::Time => &form.time,
+            FormField::Description => &form.description,
+        }
+    }
+}
+
+fn insert_at(text: &mut String, cursor: &mut usize, c: char) {
+    let i = snap(*cursor, text);
+    text.insert(i, c);
+    *cursor = i + c.len_utf8();
+}
+
+fn snap(cursor: usize, text: &str) -> usize {
+    if cursor >= text.len() {
+        return text.len();
+    }
+    if text.is_char_boundary(cursor) {
+        cursor
+    } else {
+        text.char_indices()
+            .map(|(i, _)| i)
+            .take_while(|i| *i <= cursor)
+            .last()
+            .unwrap_or(0)
+    }
+}
+
+fn prev_boundary(text: &str, cursor: usize) -> usize {
+    let cursor = snap(cursor, text);
+    text[..cursor]
+        .char_indices()
+        .last()
+        .map(|(i, _)| i)
+        .unwrap_or(0)
+}
+
+fn next_boundary(text: &str, cursor: usize) -> usize {
+    let cursor = snap(cursor, text);
+    if cursor >= text.len() {
+        return text.len();
+    }
+    let ch = text[cursor..]
+        .chars()
+        .next()
+        .map(|c| c.len_utf8())
+        .unwrap_or(0);
+    cursor + ch
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BatchEdit {
+    pub date: String,
+    pub time: String,
+    pub date_cur: usize,
+    pub time_cur: usize,
+    pub field: u8,
+    pub targets: Vec<PathBuf>,
+    pub error: Option<String>,
+}
+
+impl App {
+    pub(super) fn open_batch_edit(&mut self) {
+        let targets = self.action_paths();
+        if targets.is_empty() {
+            return;
+        }
+        let n = targets.len();
+        self.overlay = Overlay::Batch(BatchEdit {
+            date: String::new(),
+            time: String::new(),
+            date_cur: 0,
+            time_cur: 0,
+            field: 0,
+            targets,
+            error: None,
+        });
+        self.set_status(StatusKind::Info, format!("edit {n} tasks"));
+    }
+
+    pub(super) fn batch_edit_key(&mut self, k: KeyEvent) {
+        let Some(edit) = (match &self.overlay {
+            Overlay::Batch(e) => Some(e.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        match k.code {
+            KeyCode::Esc => self.overlay = Overlay::None,
+            KeyCode::Tab | KeyCode::BackTab => {
+                let mut edit = edit;
+                edit.field = 1 - edit.field;
+                self.overlay = Overlay::Batch(edit);
+            }
+            KeyCode::Enter => self.apply_batch_edit(false, false),
+            KeyCode::Char('d') if alt => self.apply_batch_edit(true, false),
+            KeyCode::Char('t') if alt => self.apply_batch_edit(false, true),
+            KeyCode::Char('s') if ctrl => self.apply_batch_edit(false, false),
+            KeyCode::Backspace => self.batch_edit_edit(|s, c| {
+                if *c == 0 {
+                    return;
+                }
+                let prev = prev_boundary(s, *c);
+                s.drain(prev..*c);
+                *c = prev;
+            }),
+            KeyCode::Char(c) if !ctrl && !alt && !c.is_control() => {
+                self.batch_edit_edit(|s, cur| insert_at(s, cur, c))
+            }
+            _ => {}
+        }
+    }
+
+    fn batch_edit_edit(&mut self, f: impl FnOnce(&mut String, &mut usize)) {
+        let Overlay::Batch(mut edit) = self.overlay.clone() else {
+            return;
+        };
+        if edit.field == 0 {
+            f(&mut edit.date, &mut edit.date_cur);
+        } else {
+            f(&mut edit.time, &mut edit.time_cur);
+        }
+        edit.error = None;
+        self.overlay = Overlay::Batch(edit);
+    }
+
+    /// `clear_date` / `clear_time` wipe that field. Otherwise only a non-empty, valid
+    /// value is written. Names and descriptions are never touched.
+    fn apply_batch_edit(&mut self, clear_date: bool, clear_time: bool) {
+        let Overlay::Batch(edit) = self.overlay.clone() else {
+            return;
+        };
+        let date = if clear_date {
+            Some(None)
+        } else if edit.date.trim().is_empty() {
+            None
+        } else {
+            match parse_optional_date(&edit.date) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    self.batch_edit_error(e);
+                    return;
+                }
+            }
+        };
+        let time = if clear_time {
+            Some(None)
+        } else if edit.time.trim().is_empty() {
+            None
+        } else {
+            match parse_optional_time(&edit.time) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    self.batch_edit_error(e);
+                    return;
+                }
+            }
+        };
+        if date.is_none() && time.is_none() {
+            self.batch_edit_error("type a date or time, or alt+d / alt+t to clear");
+            return;
+        }
+        let targets = edit.targets.clone();
+        let n = targets.len();
+        for path in &targets {
+            let Some(idx) = self.store.tasks.iter().position(|t| &t.path == path) else {
+                continue;
+            };
+            if let Err(e) = self.store.set_meta(idx, |m| {
+                if let Some(d) = date {
+                    m.due = d;
+                }
+                if let Some(t) = time {
+                    m.time = t;
+                }
+            }) {
+                self.fail("update", e);
+                return;
+            }
+        }
+        self.overlay = Overlay::None;
+        self.selected.clear();
+        self.refresh();
+        self.set_status(StatusKind::Info, format!("updated {n}"));
+    }
+
+    fn batch_edit_error(&mut self, msg: impl Into<String>) {
+        if let Overlay::Batch(edit) = &mut self.overlay {
+            edit.error = Some(msg.into());
+        }
+    }
+}
+
+fn parse_optional_date(s: &str) -> Result<Option<chrono::NaiveDate>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    task::parse_relaxed_date(s, chrono::Local::now().date_naive())
+        .map(Some)
+        .ok_or_else(|| format!("invalid date {s:?}"))
+}
+
+fn parse_optional_time(s: &str) -> Result<Option<chrono::NaiveTime>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    task::parse_time(s)
+        .map(Some)
+        .ok_or_else(|| format!("invalid time {s:?}"))
+}

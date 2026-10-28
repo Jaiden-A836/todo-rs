@@ -113,6 +113,22 @@ impl App {
                 }
                 Some(Target::ListRow(i)) => {
                     let row = self.list_offset + i;
+                    let ctrl = m.modifiers.contains(KeyModifiers::CONTROL);
+                    let shift = m.modifiers.contains(KeyModifiers::SHIFT);
+                    if ctrl && self.filter != Filter::Trash {
+                        self.focus = Pane::List;
+                        self.list_sel = row.min(self.visible.len().saturating_sub(1));
+                        self.toggle_select_current();
+                        return;
+                    }
+                    if shift && self.filter != Filter::Trash {
+                        let anchor = self.sel_anchor.unwrap_or(self.list_sel);
+                        self.focus = Pane::List;
+                        self.list_sel = row.min(self.visible.len().saturating_sub(1));
+                        self.select_range(anchor, self.list_sel);
+                        self.sel_anchor = Some(anchor);
+                        return;
+                    }
                     // The leading ` [ ]`/` [x]` glyph toggles completion without opening the task.
                     if pos.x < self.hits.list.x + 5
                         && self.filter != Filter::Trash
@@ -134,8 +150,25 @@ impl App {
                     if double || (self.layout == Layout::Narrow && !self.tabs.is_empty()) {
                         if double {
                             self.pin_active();
+                            if self.filter != Filter::Trash
+                                && let Some(&idx) = self.visible.get(row)
+                            {
+                                let path = self.active_tasks()[idx].path.clone();
+                                self.open_form_for_path(path);
+                            }
                         }
                         self.focus = Pane::Editor;
+                    }
+                }
+                Some(Target::Editor) if self.form.is_some() => {
+                    self.focus = Pane::Editor;
+                    if let Some(zone) = self
+                        .form_zones
+                        .iter()
+                        .find(|z| z.rect.contains(pos))
+                        .map(|z| z.target)
+                    {
+                        self.form_click(zone);
                     }
                 }
                 Some(Target::Editor) => {
@@ -169,7 +202,10 @@ impl App {
                 None => {}
             },
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
-                if self.focus == Pane::Editor && !preview && !self.tabs.is_empty() =>
+                if self.form.is_none()
+                    && self.focus == Pane::Editor
+                    && !preview
+                    && !self.tabs.is_empty() =>
             {
                 self.editor_mouse(m);
             }
@@ -263,7 +299,7 @@ impl App {
                 _ => {}
             },
             Overlay::Browse => self.browser_mouse(m, pos),
-            Overlay::None => {}
+            Overlay::Batch(_) | Overlay::None => {}
         }
     }
 

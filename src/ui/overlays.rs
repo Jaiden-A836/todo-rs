@@ -11,6 +11,9 @@ pub(super) fn draw_confirm(
 ) {
     let question = match action {
         ConfirmAction::Purge(_) => "delete this task permanently?".to_string(),
+        ConfirmAction::TrashMany(paths) => {
+            format!("move {} tasks to trash?", paths.len())
+        }
         ConfirmAction::DeleteFolder(d) => format!(
             "delete folder \"{}\" and move its tasks to trash?",
             d.file_name()
@@ -381,4 +384,75 @@ pub(super) fn draw_browser(f: &mut Frame, app: &mut App, area: Rect, hits: &mut 
         ));
     }
     f.render_widget(Paragraph::new(lines), body);
+}
+
+pub(super) fn draw_batch(
+    f: &mut Frame,
+    _app: &App,
+    area: Rect,
+    edit: &crate::app::form::BatchEdit,
+    hits: &mut Hits,
+) {
+    let n = edit.targets.len();
+    let title = format!("edit {n} tasks — blank fields stay as they are");
+    let w = (title.chars().count() as u16 + 4).max(48).min(area.width);
+    let rect = centered(area, w, 7);
+    f.render_widget(Clear, rect);
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(accent()))
+        .style(Style::new().bg(surface()));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    hits.overlay = rect;
+    let mut row = |text: String, y: u16, style: Style| {
+        f.render_widget(
+            Span::styled(truncate(&text, inner.width as usize), style),
+            Rect::new(inner.x, y, inner.width, 1),
+        );
+    };
+    row(title, inner.y, Style::new().fg(text_primary()));
+    let date_style = if edit.field == 0 {
+        Style::new().fg(accent())
+    } else {
+        Style::new().fg(text_primary())
+    };
+    let time_style = if edit.field == 1 {
+        Style::new().fg(accent())
+    } else {
+        Style::new().fg(text_primary())
+    };
+    row(
+        format!(
+            " date  {}",
+            if edit.date.is_empty() {
+                "optional"
+            } else {
+                edit.date.as_str()
+            }
+        ),
+        inner.y + 1,
+        date_style,
+    );
+    row(
+        format!(
+            " time  {}",
+            if edit.time.is_empty() {
+                "optional"
+            } else {
+                edit.time.as_str()
+            }
+        ),
+        inner.y + 2,
+        time_style,
+    );
+    if let Some(message) = &edit.error {
+        row(message.clone(), inner.y + 3, Style::new().fg(err()));
+    }
+    row(
+        "enter apply · alt+d clear dates · alt+t clear times · esc".into(),
+        inner.y + 4,
+        Style::new().fg(muted()),
+    );
 }

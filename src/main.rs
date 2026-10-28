@@ -166,7 +166,8 @@ fn main() -> anyhow::Result<()> {
         start = Some(root);
     }
     ui::theme::init(cfg.theme);
-    let store = Store::load(&cfg.roots)?;
+    let mut store = Store::load(&cfg.roots)?;
+    store.backfill_ids()?;
     let (watchers, rx) = watch::spawn(&cfg.roots)?;
 
     let mut term = ratatui::init();

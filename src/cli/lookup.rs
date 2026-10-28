@@ -36,7 +36,11 @@ fn find_in(store: &Store, tasks: &[Task], key: &str) -> Result<usize> {
     if let Some(i) = tasks.iter().position(|n| {
         let id = store.task_id(n);
         let plain = id.replacen(&trash_seg, "/", 1);
-        id == key || id == bare || plain == key || plain == bare
+        id == key
+            || id == bare
+            || plain == key
+            || plain == bare
+            || (!n.id.is_empty() && n.id == key)
     }) {
         return Ok(i);
     }
@@ -77,7 +81,10 @@ pub(super) fn status_filter(status: &str) -> Result<Filter> {
         "upcoming" => Ok(Filter::Upcoming),
         "overdue" => Ok(Filter::Overdue),
         "done" | "completed" => Ok(Filter::Completed),
-        other => bail!("invalid --status {other:?} (try today, upcoming, overdue, done)"),
+        "unscheduled" => Ok(Filter::Unscheduled),
+        other => {
+            bail!("invalid --status {other:?} (try today, upcoming, overdue, done, unscheduled)")
+        }
     }
 }
 
