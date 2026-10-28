@@ -4,9 +4,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use edtui::actions::{
-    CopyLine, CopySelection, DeleteChar, DeleteLine, DeleteSelection, InsertChar, Paste,
-};
+use edtui::actions::{CopyLine, CopySelection, DeleteLine, DeleteSelection, InsertChar, Paste};
 use edtui::{EditorEventHandler, EditorMode, EditorState, Index2, Lines, RowIndex};
 use notify::RecommendedWatcher;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -24,9 +22,9 @@ use crate::config::{self, Config, Dates, EditorKeys, TabNumbers};
 use crate::index::{
     self, Filter, FolderRow, TagRow, build_folder_tree, build_tag_tree, dir_key, tag_key,
 };
-use crate::task::{self, Task};
 use crate::session::{self, Session};
 use crate::store::{Reload, SaveOutcome, Store};
+use crate::task::{self, Task};
 use crate::ui::{self, Hits};
 use crate::watch;
 
@@ -38,18 +36,17 @@ pub use navigate::TreeRow;
 pub use settings::{SETTINGS_SECTIONS, SettingKind, SettingsPage};
 pub mod keymap;
 mod keys;
-mod links;
 mod markdown;
 mod menu;
 mod mouse;
 mod navigate;
-mod tasks;
 mod persist;
 mod picker;
 mod popup;
 mod settings;
 mod sync;
 mod tabs;
+mod tasks;
 
 #[cfg(test)]
 mod tests;
@@ -115,8 +112,6 @@ pub enum Overlay {
     Prompt(PromptKind),
     /// Move-task picker for the task at this path.
     Picker(PathBuf),
-    /// Tasks linking to this path.
-    Backlinks(PathBuf),
     Menu(Menu),
     /// Folder browser (add root).
     Browse,
@@ -148,20 +143,11 @@ impl SortMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PopupKind {
-    /// `#tag` completion; candidates extend what is typed.
-    Tag,
-    /// `[[title` completion; the typed text is replaced by the title and closed with `]]`.
-    Link,
-}
-
-/// Completion popup anchored at the editor cursor.
+/// `#tag` completion popup anchored at the editor cursor; candidates extend what is typed.
 pub struct Popup {
-    pub kind: PopupKind,
     pub candidates: Vec<String>,
     pub sel: usize,
-    /// Chars typed after `#` / `[[` (the part already present in the buffer).
+    /// Chars typed after `#` (the part already present in the buffer).
     pub typed: usize,
 }
 
@@ -214,8 +200,6 @@ pub struct App {
     pub picker_query: EditorState,
     pub picker_sel: usize,
     pub picker_rows: Vec<PathBuf>,
-    pub backlink_rows: Vec<PathBuf>,
-    pub backlink_sel: usize,
     pub browser: browser::Browser,
     /// Folder given on the command line: applied as the filter after the session restore.
     pub start_filter: Option<PathBuf>,
@@ -322,8 +306,6 @@ impl App {
             picker_query: single_line(""),
             picker_sel: 0,
             picker_rows: Vec::new(),
-            backlink_rows: Vec::new(),
-            backlink_sel: 0,
             browser: browser::Browser::default(),
             start_filter: None,
             last_trash: None,
@@ -481,6 +463,12 @@ impl App {
 
     pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
         self.tabs.get_mut(self.active)
+    }
+
+    /// Current local time and date, for classifying due dates (`Task::due_status`).
+    pub fn now(&self) -> (chrono::NaiveTime, chrono::NaiveDate) {
+        let now = chrono::Local::now();
+        (now.time(), now.date_naive())
     }
 
     /// `(task, in_trash)` for a path known to the store.

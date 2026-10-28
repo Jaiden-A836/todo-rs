@@ -89,18 +89,6 @@ impl App {
                     self.refilter_picker();
                 }
             },
-            Overlay::Backlinks(_) => match (k.code, ctrl) {
-                (KeyCode::Esc, _) => self.overlay = Overlay::None,
-                (KeyCode::Enter, _) => self.open_backlink(self.backlink_sel),
-                (KeyCode::Down, _) | (KeyCode::Char('j'), _) | (KeyCode::Char('n'), true) => {
-                    self.backlink_sel =
-                        (self.backlink_sel + 1).min(self.backlink_rows.len().saturating_sub(1));
-                }
-                (KeyCode::Up, _) | (KeyCode::Char('k'), _) | (KeyCode::Char('p'), true) => {
-                    self.backlink_sel = self.backlink_sel.saturating_sub(1);
-                }
-                _ => {}
-            },
             Overlay::Menu(menu) => self.menu_key(k, menu),
             Overlay::Browse => self.browser_key(k),
             Overlay::None => {}
@@ -194,10 +182,6 @@ impl App {
             }
             return;
         };
-        if k.code == KeyCode::Enter && k.modifiers == KeyModifiers::ALT {
-            self.follow_link_at_cursor();
-            return;
-        }
         if tab.preview {
             self.preview_key(k);
             return;
@@ -390,6 +374,7 @@ impl App {
                 }
             }
             KeyCode::Char('h') | KeyCode::Left => self.focus = Pane::Tree,
+            KeyCode::Char(' ') => self.toggle_done_selected(),
             KeyCode::Char('/') => self.search_active = true,
             KeyCode::Char('d') => self.trash_selected(),
             KeyCode::Char('u') => self.undo_trash(),

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -6,7 +5,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 
-use crate::task::{self, Task, link_key, slug_of, title_of};
+use crate::task::{self, Task, slug_of};
 
 pub const TRASH_DIR: &str = ".Trash";
 
@@ -283,7 +282,10 @@ impl Store {
             .to_path_buf();
         if task.path.exists() && mtime(&task.path)? != task.modified {
             let stamp = chrono::Local::now().format("%Y-%m-%dT%H-%M-%S");
-            let stem = format!("{} (conflict {stamp})", slug_of(&title_of(new_text)));
+            let stem = format!(
+                "{} (conflict {stamp})",
+                slug_of(&task::title_of_text(new_text))
+            );
             let target = free_path(&dir, &stem, None);
             write_atomic(&target, new_text)?;
             let conflict = load_task(root, &target)?;
@@ -294,7 +296,11 @@ impl Store {
 
         let old_path = task.path.clone();
         let created = task.created;
-        let target = free_path(&dir, &slug_of(&title_of(new_text)), Some(&old_path));
+        let target = free_path(
+            &dir,
+            &slug_of(&task::title_of_text(new_text)),
+            Some(&old_path),
+        );
         write_atomic(&target, new_text)?;
         // The store follows the new file before the old one is removed, so a failed removal
         // leaves a stale duplicate on disk rather than a store that keeps re-renaming.
@@ -314,7 +320,7 @@ impl Store {
     /// Create a templated task in `dir` (must be inside a root), insert at index 0.
     pub fn create(&mut self, dir: &Path, template: &str) -> Result<usize> {
         let root = self.root_of(dir).context("folder is not inside a root")?;
-        let target = free_path(dir, &slug_of(&title_of(template)), None);
+        let target = free_path(dir, &slug_of(&task::title_of_text(template)), None);
         write_atomic(&target, template)?;
         self.tasks.insert(0, load_task(root, &target)?);
         Ok(0)
@@ -339,85 +345,13 @@ impl Store {
         format!("{}/{}", root.name, rel.with_extension("").display())
     }
 
-    /// Task index a `[[target]]` points to: title match (case-insensitive, trimmed) wins,
-    /// else a file stem equal to `slug_of(target)`. Most recently modified first (`tasks` order).
-    pub fn resolve_link(&self, target: &str) -> Option<usize> {
-        let key = link_key(target);
-        if let Some(i) = self.tasks.iter().position(|n| link_key(&n.title) == key) {
-            return Some(i);
-        }
-        let stem = slug_of(target);
-        self.tasks.iter().position(|n| stem_of(&n.path) == stem)
-    }
-
-    /// Indices of tasks (other than `idx`) containing a link that resolves to `idx`, in `tasks` order.
-    pub fn backlinks(&self, idx: usize) -> Vec<usize> {
-        let mut cache: HashMap<String, Option<usize>> = HashMap::new();
-        self.tasks
-            .iter()
-            .enumerate()
-            .filter(|(i, n)| {
-                *i != idx
-                    && n.links.iter().any(|l| {
-                        *cache
-                            .entry(link_key(l))
-                            .or_insert_with(|| self.resolve_link(l))
-                            == Some(idx)
-                    })
-            })
-            .map(|(i, _)| i)
-            .collect()
-    }
-
-    /// `backlinks(i)` for every task at once: each distinct link target is resolved a single
-    /// time, so listing a whole vault stays linear in the number of links.
-    pub fn backlinks_all(&self) -> Vec<Vec<usize>> {
-        let mut cache: HashMap<String, Option<usize>> = HashMap::new();
-        let mut out = vec![Vec::new(); self.tasks.len()];
-        for (i, n) in self.tasks.iter().enumerate() {
-            let mut seen = Vec::new();
-            for l in &n.links {
-                let target = *cache
-                    .entry(link_key(l))
-                    .or_insert_with(|| self.resolve_link(l));
-                if let Some(t) = target
-                    && t != i
-                    && !seen.contains(&t)
-                {
-                    seen.push(t);
-                    out[t].push(i);
-                }
-            }
-        }
-        out
-    }
-
-    /// Rewrite `[[old_title]]` → `[[new_title]]` on disk in every task not in `skip`.
-    /// Returns the paths that were rewritten. Stops at the first write error (earlier files
-    /// stay rewritten). No-op when `link_key(old) == link_key(new)`.
-    pub fn relink(
-        &mut self,
-        old_title: &str,
-        new_title: &str,
-        skip: &[PathBuf],
-    ) -> Result<Vec<PathBuf>> {
-        let key = link_key(old_title);
-        if key == link_key(new_title) {
-            return Ok(Vec::new());
-        }
-        let mut done = Vec::new();
-        for j in 0..self.tasks.len() {
-            let n = &self.tasks[j];
-            if skip.contains(&n.path) || !n.links.iter().any(|l| link_key(l) == key) {
-                continue;
-            }
-            let text = task::replace_links(&n.text, old_title, new_title);
-            let path = n.path.clone();
-            write_atomic(&path, &text)?;
-            self.tasks[j] = load_task(n.root, &path)?;
-            done.push(path);
-        }
-        Ok(done)
+    /// Apply `f` to task `idx`'s metadata and save the result (reuses `save`'s atomic write,
+    /// conflict detection and rename-on-title-change).
+    pub fn set_meta(&mut self, idx: usize, f: impl FnOnce(&mut task::Meta)) -> Result<SaveOutcome> {
+        let mut meta = self.tasks[idx].meta();
+        f(&mut meta);
+        let text = self.tasks[idx].with_meta(meta);
+        self.save(idx, &text)
     }
 
     pub fn trash(&mut self, idx: usize) -> Result<()> {
@@ -830,43 +764,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn idx(store: &Store, name: &str) -> usize {
-        store
-            .tasks
-            .iter()
-            .position(|n| n.path.file_name().unwrap() == name)
-            .unwrap()
-    }
-
-    #[test]
-    fn resolve_link_prefers_title_then_stem() {
-        let dir = temp_dir();
-        fs::write(dir.join("plan.md"), "# Weekly plan\n").unwrap();
-        fs::write(dir.join("other.md"), "# Other\n").unwrap();
-        let store = load(&dir);
-        assert_eq!(
-            store.resolve_link("weekly PLAN"),
-            Some(idx(&store, "plan.md"))
-        );
-        assert_eq!(store.resolve_link("other"), Some(idx(&store, "other.md")));
-        assert_eq!(store.resolve_link("plan"), Some(idx(&store, "plan.md")));
-        assert_eq!(store.resolve_link("nope"), None);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn backlinks_follow_resolved_links() {
-        let dir = temp_dir();
-        fs::write(dir.join("a.md"), "# A\n\n[[B]]\n").unwrap();
-        fs::write(dir.join("b.md"), "# B\n").unwrap();
-        fs::write(dir.join("c.md"), "# C\n").unwrap();
-        let store = load(&dir);
-        let (a, b) = (idx(&store, "a.md"), idx(&store, "b.md"));
-        assert_eq!(store.backlinks(b), vec![a]);
-        assert_eq!(store.backlinks(a), Vec::<usize>::new());
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
     #[test]
     fn sync_artefacts_are_skipped_but_conflict_copies_are_tasks() {
         let dir = temp_dir();
@@ -890,37 +787,20 @@ mod tests {
     }
 
     #[test]
-    fn backlinks_all_matches_backlinks() {
+    fn set_meta_updates_frontmatter_and_saves() {
         let dir = temp_dir();
-        fs::write(dir.join("a.md"), "# A\n\n[[B]] [[b]] [[C]] [[A]]\n").unwrap();
-        fs::write(dir.join("b.md"), "# B\n\n[[C]]\n").unwrap();
-        fs::write(dir.join("c.md"), "# C\n").unwrap();
-        let store = load(&dir);
-        let all = store.backlinks_all();
-        for (i, links) in all.iter().enumerate() {
-            assert_eq!(*links, store.backlinks(i), "task {i}");
-        }
-        assert_eq!(all[idx(&store, "c.md")].len(), 2);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn relink_rewrites_files_and_skips_listed_paths() {
-        let dir = temp_dir();
-        fs::write(dir.join("a.md"), "# A\n\nsee [[B]]\n").unwrap();
-        fs::write(dir.join("b.md"), "# B\n").unwrap();
-        fs::write(dir.join("d.md"), "# D\n\n[[B]]\n").unwrap();
         let mut store = load(&dir);
-        let d = dir.join("d.md");
-        let done = store.relink("B", "Bee", std::slice::from_ref(&d)).unwrap();
-        assert_eq!(done, vec![dir.join("a.md")]);
-        assert_eq!(
-            fs::read_to_string(dir.join("a.md")).unwrap(),
-            "# A\n\nsee [[Bee]]\n"
-        );
-        assert_eq!(fs::read_to_string(&d).unwrap(), "# D\n\n[[B]]\n");
-        assert_eq!(store.tasks[idx(&store, "a.md")].links, vec!["Bee"]);
-        assert!(store.relink("x", "X", &[]).unwrap().is_empty());
+        let i = store.create(&dir, "# Groceries\n").unwrap();
+        store
+            .set_meta(i, |m| {
+                m.done = true;
+                m.priority = Some(task::Priority::High);
+            })
+            .unwrap();
+        assert!(store.tasks[i].done);
+        assert_eq!(store.tasks[i].priority, Some(task::Priority::High));
+        let on_disk = fs::read_to_string(&store.tasks[i].path).unwrap();
+        assert!(on_disk.contains("done = true"));
         fs::remove_dir_all(&dir).unwrap();
     }
 

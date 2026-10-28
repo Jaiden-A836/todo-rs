@@ -107,16 +107,20 @@ pub(super) fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits)
         };
         right.push(seg(format!("● {state}"), Style::new().fg(color)).shrink(7, vec!["●".into()]));
         if let Some(task) = app.current_task() {
-            let words = task.text.split_whitespace().count();
-            right.push(seg(format!("{words} words"), dim_s).shrink(1, vec![String::new()]));
-        }
-        if let Some(idx) = app.store.tasks.iter().position(|n| n.path == tab.path) {
-            let n = app.store.backlinks(idx).len();
-            if n > 0 {
+            if let Some(p) = task.priority {
                 right.push(
-                    hit(format!("↩ {n}"), dim_s, &mut hits.status_backlinks)
-                        .shrink(1, vec![String::new()]),
+                    seg(format!("{} {}", p.glyph(), p.as_str()), dim_s)
+                        .shrink(1, vec![p.glyph().into()]),
                 );
+            }
+            if let Some(due) = task.due {
+                let (now, today) = app.now();
+                let (label, color) = match task.due_status(today, now) {
+                    Some(task::DueStatus::Overdue) => ("overdue".to_string(), err()),
+                    Some(task::DueStatus::DueToday) => ("today".to_string(), warn()),
+                    _ => (due.format("%d %b").to_string().to_lowercase(), muted()),
+                };
+                right.push(seg(label, Style::new().fg(color)).shrink(2, vec![String::new()]));
             }
         }
         if app.tab_in_trash(app.active) {

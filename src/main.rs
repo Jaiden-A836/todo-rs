@@ -2,9 +2,9 @@ mod app;
 mod cli;
 mod config;
 mod index;
-mod task;
 mod session;
 mod store;
+mod task;
 mod ui;
 mod watch;
 

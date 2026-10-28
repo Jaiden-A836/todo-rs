@@ -133,38 +133,6 @@ pub fn tag_at(line: &[char], col: usize) -> Option<String> {
     None
 }
 
-/// `[[target]]` opening at `i`: the closing `]]` index `j` and the trimmed inner range
-/// `(start, end_inclusive)`; same acceptance rule as `task::links_of`.
-fn wikilink(line: &[char], i: usize) -> Option<(usize, usize, usize)> {
-    if line.get(i) != Some(&'[') || line.get(i + 1) != Some(&'[') {
-        return None;
-    }
-    let j =
-        (i + 2..line.len().saturating_sub(1)).find(|&j| line[j] == ']' && line[j + 1] == ']')?;
-    if line[i + 2..j].iter().any(|&c| c == '[' || c == ']') {
-        return None;
-    }
-    let start = (i + 2..j).find(|&k| !line[k].is_whitespace())?;
-    let end = (i + 2..j).rev().find(|&k| !line[k].is_whitespace())?;
-    Some((j, start, end))
-}
-
-/// `[[target]]` under column `col` → trimmed target.
-pub fn link_at(line: &[char], col: usize) -> Option<String> {
-    let mut i = 0;
-    while i + 1 < line.len() {
-        if let Some((j, start, end)) = wikilink(line, i) {
-            if (i..=j + 1).contains(&col) {
-                return Some(line[start..=end].iter().collect());
-            }
-            i = j + 2;
-            continue;
-        }
-        i += 1;
-    }
-    None
-}
-
 /// Marker for the line that follows `line` when Enter is pressed: `1. ` → `2. `.
 pub fn next_marker(l: &ListLine) -> String {
     let mut out = " ".repeat(l.indent);
@@ -220,14 +188,6 @@ fn inline(line: &[char], from: usize, s: &mut Sink, sc: &Scheme) {
                 }
             }
             '[' => {
-                // [[wikilink]]
-                if let Some((j, _, _)) = wikilink(line, i) {
-                    s.push(i, i + 1, dim_s);
-                    s.push(i + 2, j - 1, sc.link);
-                    s.push(j, j + 1, dim_s);
-                    i = j + 2;
-                    continue;
-                }
                 // [text](url)
                 if let Some(close) = (i + 1..n).find(|&j| line[j] == ']')
                     && line.get(close + 1) == Some(&'(')
@@ -289,18 +249,38 @@ fn inline(line: &[char], from: usize, s: &mut Sink, sc: &Scheme) {
     }
 }
 
+fn trimmed_row(line: &[char]) -> String {
+    line.iter().collect::<String>().trim().to_string()
+}
+
 /// Compute highlights for the whole buffer.
 pub fn highlights(lines: &Lines, sc: &Scheme) -> Vec<Highlight> {
     let dim_s = sc.dim;
     let mut out = Vec::new();
     let mut in_fence = false;
-    for (row, line) in lines.iter_row().enumerate() {
-        let line: &[char] = line;
+    let rows: Vec<&Vec<char>> = lines.iter_row().collect();
+    // A leading `+++ ... +++` frontmatter block is dimmed as a whole; the title highlight
+    // then lands on the first row after it instead of unconditionally on row 0.
+    let frontmatter_end = (rows.first().map(|r| trimmed_row(r)).as_deref() == Some("+++"))
+        .then(|| {
+            rows.iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, r)| trimmed_row(r) == "+++")
+                .map(|(i, _)| i)
+        })
+        .flatten();
+    let title_row = frontmatter_end.map(|e| e + 1).unwrap_or(0);
+    for (row, line) in rows.into_iter().enumerate() {
         let n = line.len();
         if n == 0 {
             continue;
         }
         let mut s = Sink { row, out: &mut out };
+        if frontmatter_end.is_some_and(|e| row <= e) {
+            s.push(0, n - 1, dim_s);
+            continue;
+        }
         let trimmed: String = line.iter().collect::<String>().trim_start().to_string();
         if trimmed.starts_with("```") {
             s.push(0, n - 1, dim_s);
@@ -354,8 +334,8 @@ pub fn highlights(lines: &Lines, sc: &Scheme) -> Vec<Highlight> {
             continue;
         }
         inline(line, 0, &mut s, sc);
-        // First line without `#` is still the title.
-        if row == 0 {
+        // First body line without `#` is still the title.
+        if row == title_row {
             s.push(0, n - 1, sc.h1);
         }
     }
@@ -430,49 +410,38 @@ mod tests {
     }
 
     #[test]
-    fn link_at_finds_wikilinks() {
-        let l = chars("go [[Weekly plan]] now");
-        assert_eq!(link_at(&l, 3).as_deref(), Some("Weekly plan"));
-        assert_eq!(link_at(&l, 17).as_deref(), Some("Weekly plan"));
-        assert_eq!(link_at(&l, 18), None);
-        assert_eq!(link_at(&chars("[[]]"), 1), None);
-        assert_eq!(link_at(&chars("[[ a ]]"), 2).as_deref(), Some("a"));
-        assert_eq!(link_at(&chars("[[a[b]]"), 2), None);
-    }
-
-    #[test]
-    fn highlights_underline_wikilinks() {
-        let lines = Lines::from("see [[B]]\n");
-        let hl = highlights(&lines, &Scheme::mono());
-        let at = |start, end| {
-            hl.iter()
-                .find(|h| h.start == Index2::new(0, start) && h.end == Index2::new(0, end))
-                .unwrap_or_else(|| panic!("no range {start}..={end}"))
-        };
-        assert_eq!(at(4, 5).style.fg, Some(muted()));
-        assert!(at(6, 6).style.add_modifier.contains(Modifier::UNDERLINED));
-        assert_eq!(at(7, 8).style.fg, Some(muted()));
-    }
-
-    #[test]
     fn color_scheme_uses_theme_tokens() {
-        let lines = Lines::from("# T `c` #x [[L]]\n- [ ] t\n");
+        let lines = Lines::from("# T `c` #x\n- [ ] t\n");
         let hl = highlights(&lines, &Scheme::color());
         let at = |row, start, end| {
             hl.iter()
                 .find(|h| h.start == Index2::new(row, start) && h.end == Index2::new(row, end))
                 .unwrap_or_else(|| panic!("no range {row}:{start}..={end}"))
         };
-        let title = at(0, 2, 15).style;
+        let title = at(0, 2, 9).style;
         assert_eq!(title.fg, Some(accent()));
         assert!(title.add_modifier.contains(Modifier::BOLD));
         assert_eq!(at(0, 5, 5).style.fg, Some(code()));
         assert_eq!(at(0, 8, 9).style.fg, Some(tag()));
-        let link = at(0, 13, 13).style;
-        assert_eq!(link.fg, Some(accent()));
-        assert!(link.add_modifier.contains(Modifier::UNDERLINED));
         assert_eq!(at(1, 0, 1).style.fg, Some(muted()));
         assert_eq!(at(1, 2, 4).style.fg, Some(accent()));
+    }
+
+    #[test]
+    fn frontmatter_block_is_dimmed_and_title_lands_after_it() {
+        let lines = Lines::from("+++\ndue = \"2026-11-02\"\n+++\nTitle\n");
+        let hl = highlights(&lines, &Scheme::color());
+        let at = |row, start, end| {
+            hl.iter()
+                .find(|h| h.start == Index2::new(row, start) && h.end == Index2::new(row, end))
+                .unwrap_or_else(|| panic!("no range {row}:{start}..={end}"))
+        };
+        assert_eq!(at(0, 0, 2).style.fg, Some(muted()));
+        assert_eq!(at(1, 0, 17).style.fg, Some(muted()));
+        assert_eq!(at(2, 0, 2).style.fg, Some(muted()));
+        let title = at(3, 0, 4).style;
+        assert_eq!(title.fg, Some(accent()));
+        assert!(title.add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]

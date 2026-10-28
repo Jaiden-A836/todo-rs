@@ -141,6 +141,50 @@ impl App {
         }
     }
 
+    pub(super) fn toggle_done_selected(&mut self) {
+        if self.filter == Filter::Trash {
+            return;
+        }
+        let Some(&idx) = self.visible.get(self.list_sel) else {
+            return;
+        };
+        let path = self.store.tasks[idx].path.clone();
+        self.toggle_done_path(path);
+    }
+
+    /// Mark complete, or reopen if already done. A task with a recurrence that is marked
+    /// complete instead advances its due date and stays open, so it reappears next cycle.
+    pub(super) fn toggle_done_path(&mut self, mut path: PathBuf) {
+        if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
+            self.save_tab(i);
+            if self.tabs[i].dirty {
+                return; // the save failed (status already set)
+            }
+            path = self.tabs[i].path.clone();
+        }
+        let Some(idx) = self.store.tasks.iter().position(|n| n.path == path) else {
+            return;
+        };
+        let was_done = self.store.tasks[idx].done;
+        let (recur, due) = (self.store.tasks[idx].recur, self.store.tasks[idx].due);
+        let result = self.store.set_meta(idx, |m| match (was_done, recur, due) {
+            (false, Some(r), Some(d)) => m.due = Some(r.advance(d)),
+            _ => m.done = !was_done,
+        });
+        match result {
+            Ok(_) => {
+                if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
+                    let text = self.store.tasks[idx].text.clone();
+                    self.reload_tab(i, &text);
+                }
+                self.refresh();
+                let msg = if was_done { "reopened" } else { "completed" };
+                self.set_status(StatusKind::Info, msg.into());
+            }
+            Err(e) => self.fail("update", e),
+        }
+    }
+
     pub(super) fn purge(&mut self, path: PathBuf) {
         // Resolve by path at confirm time: the trash may have shifted meanwhile.
         let Some(tidx) = self.store.trash.iter().position(|n| n.path == path) else {

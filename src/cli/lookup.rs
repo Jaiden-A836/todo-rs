@@ -7,8 +7,8 @@ use anyhow::{Result, bail};
 use nucleo_matcher::Matcher;
 
 use crate::index::{self, Filter};
-use crate::task::Task;
 use crate::store::{Store, TRASH_DIR};
+use crate::task::Task;
 
 fn stem(path: &Path) -> &str {
     path.file_stem().and_then(|s| s.to_str()).unwrap_or("")

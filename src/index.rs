@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Matcher, Utf32Str};
 
-use crate::task::Task;
 use crate::store::Store;
+use crate::task::Task;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagRow {

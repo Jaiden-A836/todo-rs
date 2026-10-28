@@ -95,7 +95,7 @@ fn new_ls_cat_trash_roundtrip() {
         v.ok(&["new", "Weekly plan", "--tag", "work"]),
         "vault/weekly-plan\n"
     );
-    assert_eq!(v.ok(&["ls"]), "vault/weekly-plan\tWeekly plan\t#work\n");
+    assert_eq!(v.ok(&["ls"]), "[ ] vault/weekly-plan\tWeekly plan\t#work\n");
     assert_eq!(v.ok(&["cat", "weekly-plan"]), "# Weekly plan\n\n#work\n");
     assert_eq!(
         v.ok(&["trash", "weekly-plan"]),
@@ -106,25 +106,47 @@ fn new_ls_cat_trash_roundtrip() {
 }
 
 #[test]
-fn json_lists_links_and_backlinks() {
+fn new_with_schedule_and_done_roundtrip() {
     let v = Vault::new();
-    v.write("a.md", "# A\n\n[[B]]\n");
-    v.write("b.md", "# B\n");
+    assert_eq!(
+        v.ok(&[
+            "new",
+            "Water plants",
+            "--due",
+            "2026-11-02",
+            "--time",
+            "19:30",
+            "--priority",
+            "high",
+            "--recur",
+            "weekly",
+        ]),
+        "vault/water-plants\n"
+    );
+    let one: serde_json::Value =
+        serde_json::from_str(&v.ok(&["cat", "water-plants", "--json"])).unwrap();
+    assert_eq!(one["due"], "2026-11-02");
+    assert_eq!(one["time"], "19:30");
+    assert_eq!(one["priority"], "high");
+    assert_eq!(one["recur"], "weekly");
+    assert_eq!(one["done"], false);
+    assert_eq!(one["folder"], "vault");
+    assert!(one.get("text").is_some());
+
+    assert_eq!(
+        v.ok(&["done", "water-plants"]),
+        "completed vault/water-plants\n"
+    );
     let out: serde_json::Value = serde_json::from_str(&v.ok(&["ls", "--json"])).unwrap();
-    let by_title = |t: &str| {
-        out.as_array()
-            .unwrap()
-            .iter()
-            .find(|n| n["title"] == t)
-            .unwrap()
-            .clone()
-    };
-    assert_eq!(by_title("B")["backlinks"], serde_json::json!(["vault/a"]));
-    assert_eq!(by_title("A")["links"], serde_json::json!(["B"]));
-    assert_eq!(by_title("A")["folder"], "vault");
-    assert!(by_title("A").get("text").is_none());
-    let one: serde_json::Value = serde_json::from_str(&v.ok(&["cat", "a", "--json"])).unwrap();
-    assert_eq!(one["text"], "# A\n\n[[B]]\n");
+    assert_eq!(out[0]["done"], true);
+
+    assert_eq!(
+        v.ok(&["reopen", "water-plants"]),
+        "reopened vault/water-plants\n"
+    );
+    let out: serde_json::Value = serde_json::from_str(&v.ok(&["ls", "--json"])).unwrap();
+    assert_eq!(out[0]["done"], false);
+
     // The global flag works before the subcommand too.
     let out2 = v.ok(&["--json", "ls"]);
     assert!(out2.trim_start().starts_with('['));
@@ -164,7 +186,10 @@ fn search_ranks_matches() {
     let v = Vault::new();
     v.write("groceries.md", "# Groceries\n\nmilk\n");
     v.write("plan.md", "# Plan\n");
-    assert_eq!(v.ok(&["search", "milk"]), "vault/groceries\tGroceries\t\n");
+    assert_eq!(
+        v.ok(&["search", "milk"]),
+        "[ ] vault/groceries\tGroceries\t\n"
+    );
     assert_eq!(v.ok(&["ls", "--folder", "vault"]).lines().count(), 2);
 }
 
@@ -197,22 +222,16 @@ fn new_from_stdin_without_title() {
 fn write_replaces_text_and_renames_on_title_change() {
     let v = Vault::new();
     v.write("b.md", "# B\n");
-    v.write("a.md", "# A\n\nsee [[B]]\n");
     assert_eq!(
         v.ok_stdin(&["write", "b", "--stdin"], "# Bee\n\nbody\n"),
         "wrote vault/bee\n"
     );
     assert!(v.dir.join("bee.md").exists());
     assert!(!v.dir.join("b.md").exists());
-    assert_eq!(
-        fs::read_to_string(v.dir.join("a.md")).unwrap(),
-        "# A\n\nsee [[Bee]]\n"
-    );
     let one: serde_json::Value =
         serde_json::from_str(&v.ok_stdin(&["write", "bee", "--stdin", "--json"], "# Bee\n\nv2\n"))
             .unwrap();
     assert_eq!(one["text"], "# Bee\n\nv2\n");
-    assert_eq!(one["backlinks"], serde_json::json!(["vault/a"]));
     // --stdin is mandatory for write.
     assert_eq!(v.run(&["write", "bee"]).status.code(), Some(2));
 }

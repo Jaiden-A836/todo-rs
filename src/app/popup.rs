@@ -1,4 +1,4 @@
-//! Completion popup in the editor: `#tag` paths and `[[task title` links.
+//! Completion popup in the editor: `#tag` paths.
 
 use super::*;
 
@@ -15,13 +15,7 @@ impl App {
         };
         let col = cursor.col.min(row.len());
         let before: &[char] = &row[..col];
-        self.popup = self.tag_candidates(before).or_else(|| {
-            // Inside an already closed `[[…]]` there is nothing to complete.
-            if markdown::link_at(row, col).is_some() {
-                return None;
-            }
-            self.link_candidates(before, &tab.path)
-        });
+        self.popup = self.tag_candidates(before);
     }
 
     /// `#pre` before the cursor → tag paths starting with `pre`.
@@ -44,42 +38,6 @@ impl App {
         candidates.sort();
         candidates.truncate(TAG_POPUP_MAX);
         (!candidates.is_empty()).then(|| Popup {
-            kind: PopupKind::Tag,
-            candidates,
-            sel: 0,
-            typed: body.chars().count(),
-        })
-    }
-
-    /// `[[part` before the cursor → task titles containing `part` (prefix matches first).
-    fn link_candidates(&self, before: &[char], own: &Path) -> Option<Popup> {
-        let open = before.windows(2).rposition(|w| w == ['[', '['])?;
-        let body = &before[open + 2..];
-        if body.iter().any(|&c| c == '[' || c == ']') {
-            return None;
-        }
-        let body: String = body.iter().collect();
-        let key = task::link_key(&body);
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut candidates: Vec<(bool, String, String)> = self
-            .store
-            .tasks
-            .iter()
-            .filter(|n| n.path != own && n.title != "Untitled")
-            .filter_map(|n| {
-                let k = task::link_key(&n.title);
-                (k.contains(&key) && seen.insert(k.clone()))
-                    .then(|| (!k.starts_with(&key), k, n.title.clone()))
-            })
-            .collect();
-        candidates.sort();
-        let candidates: Vec<String> = candidates
-            .into_iter()
-            .take(TAG_POPUP_MAX)
-            .map(|(_, _, t)| t)
-            .collect();
-        (!candidates.is_empty()).then(|| Popup {
-            kind: PopupKind::Link,
             candidates,
             sel: 0,
             typed: body.chars().count(),
@@ -97,18 +55,8 @@ impl App {
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
-        match popup.kind {
-            PopupKind::Tag => {
-                for c in cand.chars().skip(popup.typed) {
-                    tab.editor.execute(InsertChar(c));
-                }
-            }
-            PopupKind::Link => {
-                tab.editor.execute(DeleteChar(popup.typed));
-                for c in cand.chars().chain("]]".chars()) {
-                    tab.editor.execute(InsertChar(c));
-                }
-            }
+        for c in cand.chars().skip(popup.typed) {
+            tab.editor.execute(InsertChar(c));
         }
         self.after_edit();
     }

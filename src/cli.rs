@@ -4,15 +4,39 @@ mod edit;
 mod lookup;
 mod out;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use chrono::Local;
 
 use crate::config::Config;
-use crate::task::link_key;
 use crate::store::Store;
+use crate::task::{self, Priority, Recur};
 
 use edit::{appended, new_text, read_stdin, save};
 use lookup::{find, find_folder, find_trashed, list};
 use out::{emit, print_json, print_list};
+
+fn title_key(s: &str) -> String {
+    s.trim().to_lowercase()
+}
+
+fn parse_due(s: &str) -> Result<chrono::NaiveDate> {
+    task::parse_relaxed_date(s, Local::now().date_naive()).with_context(|| {
+        format!("invalid date {s:?} (try YYYY-MM-DD, \"today\", \"tomorrow\", or a weekday name)")
+    })
+}
+
+fn parse_time(s: &str) -> Result<chrono::NaiveTime> {
+    task::parse_time(s).with_context(|| format!("invalid time {s:?} (try HH:MM)"))
+}
+
+fn parse_priority(s: &str) -> Result<Priority> {
+    Priority::parse(s).with_context(|| format!("invalid priority {s:?} (try low, medium, high)"))
+}
+
+fn parse_recur(s: &str) -> Result<Recur> {
+    Recur::parse(s)
+        .with_context(|| format!("invalid recurrence {s:?} (try daily, weekly, monthly)"))
+}
 
 #[derive(clap::Subcommand)]
 pub enum Cmd {
@@ -61,8 +85,30 @@ pub enum Cmd {
         /// Create even if a task with this title exists
         #[arg(long)]
         duplicate: bool,
+        /// Due date: `YYYY-MM-DD`, `today`, `tomorrow`, or a weekday name
+        #[arg(long)]
+        due: Option<String>,
+        /// Due time (`HH:MM`); only meaningful with --due
+        #[arg(long)]
+        time: Option<String>,
+        /// Priority: low, medium, high
+        #[arg(long)]
+        priority: Option<String>,
+        /// Recurrence once completed: daily, weekly, monthly
+        #[arg(long)]
+        recur: Option<String>,
     },
-    /// Replace a task's text with standard input; a changed title renames the file and updates [[links]]
+    /// Mark a task complete
+    Done {
+        /// Task id (`root/sub/stem`), path, or unique file stem
+        task: String,
+    },
+    /// Reopen a completed task
+    Reopen {
+        /// Task id (`root/sub/stem`), path, or unique file stem
+        task: String,
+    },
+    /// Replace a task's text with standard input; a changed title renames the file
     Write {
         /// Task id (`root/sub/stem`), path, or unique file stem
         task: String,
@@ -127,6 +173,10 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
             tags,
             stdin,
             duplicate,
+            due,
+            time,
+            priority,
+            recur,
         } => {
             let title = title
                 .map(|t| t.trim().to_string())
@@ -136,22 +186,48 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
             }
             if !duplicate
                 && let Some(t) = &title
-                && let Some(j) = store.resolve_link(t)
-                && link_key(&store.tasks[j].title) == link_key(t)
+                && let Some(j) = store
+                    .tasks
+                    .iter()
+                    .position(|n| title_key(&n.title) == title_key(t))
             {
                 bail!(
                     "\"{t}\" already exists: {} (use --duplicate to create anyway)",
                     store.task_id(&store.tasks[j])
                 );
             }
+            let due = due.as_deref().map(parse_due).transpose()?;
+            let time = time.as_deref().map(parse_time).transpose()?;
+            let priority = priority.as_deref().map(parse_priority).transpose()?;
+            let recur = recur.as_deref().map(parse_recur).transpose()?;
             let dir = match folder {
                 Some(f) => find_folder(&store, &f)?,
                 None => cfg.roots[0].clone(),
             };
             let body = if stdin { Some(read_stdin()?) } else { None };
-            let text = new_text(title.as_deref(), &tags, body.as_deref());
+            let body_text = new_text(title.as_deref(), &tags, body.as_deref());
+            let text = task::compose(
+                task::Meta {
+                    due,
+                    time,
+                    priority,
+                    done: false,
+                    recur,
+                },
+                &body_text,
+            );
             let i = store.create(&dir, &text)?;
             emit(&store, i, json, |id| id.to_string())
+        }
+        Cmd::Done { task } => {
+            let i = find(&store, &task)?;
+            store.set_meta(i, |m| m.done = true)?;
+            emit(&store, i, json, |id| format!("completed {id}"))
+        }
+        Cmd::Reopen { task } => {
+            let i = find(&store, &task)?;
+            store.set_meta(i, |m| m.done = false)?;
+            emit(&store, i, json, |id| format!("reopened {id}"))
         }
         Cmd::Write { task, stdin: _ } => {
             let i = find(&store, &task)?;

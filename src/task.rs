@@ -1,20 +1,242 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-/// One Markdown file in the vault.
+use chrono::{NaiveDate, NaiveTime};
+use serde::{Deserialize, Serialize};
+
+/// Task priority, lowest to highest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority {
+    Low,
+    Medium,
+    High,
+}
+
+impl Priority {
+    pub fn parse(s: &str) -> Option<Priority> {
+        match s.trim().to_lowercase().as_str() {
+            "low" | "l" => Some(Priority::Low),
+            "medium" | "med" | "m" => Some(Priority::Medium),
+            "high" | "h" => Some(Priority::High),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Priority::Low => "low",
+            Priority::Medium => "medium",
+            Priority::High => "high",
+        }
+    }
+
+    /// Single glyph shown in the task list.
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Priority::Low => "▾",
+            Priority::Medium => "▸",
+            Priority::High => "▴",
+        }
+    }
+}
+
+/// How a task repeats once completed. Applying the recurrence (advancing `due` and clearing
+/// `done`) is done by the caller; this only names the interval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recur {
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+impl Recur {
+    pub fn parse(s: &str) -> Option<Recur> {
+        match s.trim().to_lowercase().as_str() {
+            "daily" | "day" => Some(Recur::Daily),
+            "weekly" | "week" => Some(Recur::Weekly),
+            "monthly" | "month" => Some(Recur::Monthly),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Recur::Daily => "daily",
+            Recur::Weekly => "weekly",
+            Recur::Monthly => "monthly",
+        }
+    }
+
+    /// Next occurrence of `due` once the current one is completed.
+    pub fn advance(self, due: NaiveDate) -> NaiveDate {
+        match self {
+            Recur::Daily => due.succ_opt().unwrap_or(due),
+            Recur::Weekly => due + chrono::Duration::days(7),
+            Recur::Monthly => {
+                let (y, m) = (due.year(), due.month());
+                let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+                NaiveDate::from_ymd_opt(ny, nm, due.day())
+                    .or_else(|| NaiveDate::from_ymd_opt(ny, nm + 1, 1))
+                    .unwrap_or(due)
+            }
+        }
+    }
+}
+
+use chrono::Datelike;
+
+/// Where a task's due date/time sits relative to `today`/`now`; `None` (no row returned) when
+/// the task has no due date or is already done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DueStatus {
+    Overdue,
+    DueToday,
+    Upcoming,
+}
+
+/// Structured task metadata, parsed out of a leading `+++ ... +++` TOML block. Every field is
+/// optional: a task with none of them is a bare title and round-trips with no frontmatter at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Meta {
+    pub due: Option<NaiveDate>,
+    pub time: Option<NaiveTime>,
+    pub priority: Option<Priority>,
+    pub done: bool,
+    pub recur: Option<Recur>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct RawMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    done: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recur: Option<String>,
+}
+
+fn parse_date(s: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()
+}
+
+/// `HH:MM` or `HH:MM:SS`.
+pub fn parse_time(s: &str) -> Option<NaiveTime> {
+    let s = s.trim();
+    NaiveTime::parse_from_str(s, "%H:%M:%S")
+        .or_else(|_| NaiveTime::parse_from_str(s, "%H:%M"))
+        .ok()
+}
+
+/// `YYYY-MM-DD`, `today`, `tomorrow`, or a weekday name (the next occurrence, strictly after
+/// `today`). Case-insensitive; `None` when nothing matches.
+pub fn parse_relaxed_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let s = s.trim().to_lowercase();
+    if let Some(d) = parse_date(&s) {
+        return Some(d);
+    }
+    match s.as_str() {
+        "today" => return Some(today),
+        "tomorrow" | "tmrw" => return today.succ_opt(),
+        _ => {}
+    }
+    const WEEKDAYS: [(&str, chrono::Weekday); 14] = [
+        ("monday", chrono::Weekday::Mon),
+        ("mon", chrono::Weekday::Mon),
+        ("tuesday", chrono::Weekday::Tue),
+        ("tue", chrono::Weekday::Tue),
+        ("wednesday", chrono::Weekday::Wed),
+        ("wed", chrono::Weekday::Wed),
+        ("thursday", chrono::Weekday::Thu),
+        ("thu", chrono::Weekday::Thu),
+        ("friday", chrono::Weekday::Fri),
+        ("fri", chrono::Weekday::Fri),
+        ("saturday", chrono::Weekday::Sat),
+        ("sat", chrono::Weekday::Sat),
+        ("sunday", chrono::Weekday::Sun),
+        ("sun", chrono::Weekday::Sun),
+    ];
+    let (_, wanted) = WEEKDAYS.iter().find(|(name, _)| *name == s)?;
+    let mut d = today.succ_opt()?;
+    while d.weekday() != *wanted {
+        d = d.succ_opt()?;
+    }
+    Some(d)
+}
+
+impl Meta {
+    fn from_raw(r: &RawMeta) -> Meta {
+        Meta {
+            due: r.due.as_deref().and_then(parse_date),
+            time: r.time.as_deref().and_then(parse_time),
+            priority: r.priority.as_deref().and_then(Priority::parse),
+            done: r.done,
+            recur: r.recur.as_deref().and_then(Recur::parse),
+        }
+    }
+
+    fn to_raw(self) -> RawMeta {
+        RawMeta {
+            due: self.due.map(|d| d.format("%Y-%m-%d").to_string()),
+            time: self.time.map(|t| t.format("%H:%M").to_string()),
+            priority: self.priority.map(|p| p.as_str().to_string()),
+            done: self.done,
+            recur: self.recur.map(|r| r.as_str().to_string()),
+        }
+    }
+}
+
+/// Splits `text` into its frontmatter (defaulted when absent or unparsable) and body.
+fn split_frontmatter(text: &str) -> (Meta, &str) {
+    let Some(rest) = text.strip_prefix("+++\n") else {
+        return (Meta::default(), text);
+    };
+    let Some(idx) = rest.find("\n+++") else {
+        return (Meta::default(), text);
+    };
+    let toml_src = &rest[..idx];
+    let raw: RawMeta = toml::from_str(toml_src).unwrap_or_default();
+    let after = &rest[idx + 4..];
+    // `compose` separates the closing `+++` from the body with one blank line; strip the
+    // `+++` line's own newline and that blank line, but no more (a body may start with its
+    // own blank lines, which stay intact).
+    let body = after.strip_prefix('\n').unwrap_or(after);
+    let body = body.strip_prefix('\n').unwrap_or(body);
+    (Meta::from_raw(&raw), body)
+}
+
+/// Recomposes `meta` and `body` into file text; a default `meta` produces the bare body with
+/// no frontmatter block at all.
+pub fn compose(meta: Meta, body: &str) -> String {
+    let raw = meta.to_raw();
+    if raw == RawMeta::default() {
+        return body.to_string();
+    }
+    let toml_src = toml::to_string(&raw).unwrap_or_default();
+    format!("+++\n{toml_src}+++\n\n{body}")
+}
+
+/// One task: metadata plus a Markdown body (title + optional free-text description/subtasks).
 #[derive(Debug, Clone)]
 pub struct Task {
     /// Index of the root folder this task lives under (`Store::roots`).
     pub root: usize,
     /// Absolute path of the file on disk.
     pub path: PathBuf,
-    /// Body as loaded/saved.
+    /// Full file text as loaded/saved, frontmatter included.
     pub text: String,
     pub title: String,
     /// Full tag paths (`work/project`), lowercase, deduped, sorted.
     pub tags: Vec<String>,
-    /// `[[link]]` targets as written, trimmed, deduplicated case-insensitively, in text order.
-    pub links: Vec<String>,
+    pub due: Option<NaiveDate>,
+    pub time: Option<NaiveTime>,
+    pub priority: Option<Priority>,
+    pub done: bool,
+    pub recur: Option<Recur>,
     /// Filesystem mtime after the last load/save.
     pub modified: SystemTime,
     /// Filesystem birth time; falls back to `modified` where unsupported.
@@ -29,10 +251,15 @@ impl Task {
         modified: SystemTime,
         created: SystemTime,
     ) -> Self {
+        let (meta, body) = split_frontmatter(&text);
         Self {
-            title: title_of(&text),
-            tags: tags_of(&text),
-            links: links_of(&text),
+            title: title_of(body),
+            tags: tags_of(body),
+            due: meta.due,
+            time: meta.time,
+            priority: meta.priority,
+            done: meta.done,
+            recur: meta.recur,
             root,
             path,
             text,
@@ -41,16 +268,54 @@ impl Task {
         }
     }
 
+    pub fn meta(&self) -> Meta {
+        Meta {
+            due: self.due,
+            time: self.time,
+            priority: self.priority,
+            done: self.done,
+            recur: self.recur,
+        }
+    }
+
+    pub fn body(&self) -> &str {
+        split_frontmatter(&self.text).1
+    }
+
+    /// `text` with `meta` applied in place of the current frontmatter (the body is untouched).
+    pub fn with_meta(&self, meta: Meta) -> String {
+        compose(meta, self.body())
+    }
+
     /// First non-empty line after the title, with leading markdown markers stripped.
     pub fn preview(&self) -> String {
         // Skip the title line (the first line with content after `#`s are stripped);
         // a bare `# ` above it is not content and is skipped too.
-        let mut lines = self
-            .text
+        let body = self.body();
+        let mut lines = body
             .lines()
             .filter(|l| !l.trim().trim_start_matches('#').trim().is_empty());
         lines.next();
         lines.next().map(strip_markers).unwrap_or_default()
+    }
+
+    /// Where this task's due date/time sits relative to `today`/`now`; `None` when it has no
+    /// due date or is already done (completed tasks drop out of the due-date views).
+    pub fn due_status(&self, today: NaiveDate, now: NaiveTime) -> Option<DueStatus> {
+        if self.done {
+            return None;
+        }
+        let due = self.due?;
+        if due < today {
+            return Some(DueStatus::Overdue);
+        }
+        if due > today {
+            return Some(DueStatus::Upcoming);
+        }
+        match self.time {
+            Some(t) if t < now => Some(DueStatus::Overdue),
+            _ => Some(DueStatus::DueToday),
+        }
     }
 }
 
@@ -75,6 +340,12 @@ fn strip_markers(line: &str) -> String {
         }
     }
     s.to_string()
+}
+
+/// `title_of`, but on full file text: frontmatter (if any) is stripped first so a scheduled
+/// task's `+++` block is never mistaken for the title.
+pub fn title_of_text(text: &str) -> String {
+    title_of(split_frontmatter(text).1)
 }
 
 /// First line with content once heading markers are stripped (so `# ` alone is skipped
@@ -171,109 +442,6 @@ pub fn tags_of(text: &str) -> Vec<String> {
     tags
 }
 
-/// Normalised comparison key of a link target or title.
-pub fn link_key(s: &str) -> String {
-    s.trim().to_lowercase()
-}
-
-/// `[[target]]` span starting at byte `open` (which must point at `[[`): the byte range of
-/// the trimmed inner text and the byte index just past the closing `]]`. A target is the
-/// text up to the next `]]` on the line; it is rejected when empty after trimming or when
-/// it contains `[` or `]`.
-fn link_span(line: &str, open: usize) -> Option<(std::ops::Range<usize>, usize)> {
-    let rest = &line[open + 2..];
-    let close = rest.find("]]")?;
-    let inner = &rest[..close];
-    if inner.contains(['[', ']']) {
-        return None;
-    }
-    let trimmed = inner.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let start = open + 2 + (trimmed.as_ptr() as usize - inner.as_ptr() as usize);
-    Some((start..start + trimmed.len(), open + 2 + close + 2))
-}
-
-/// Lines outside fenced code blocks, with their fence state tracked.
-fn unfenced(text: &str) -> impl Iterator<Item = &str> {
-    let mut in_fence = false;
-    text.lines().filter(move |line| {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-            return false;
-        }
-        !in_fence
-    })
-}
-
-/// `[[target]]` occurrences outside fenced code blocks. A target is the text between
-/// `[[` and the next `]]` on the same line; it is rejected when empty after trimming or
-/// when it contains `[` or `]`.
-pub fn links_of(text: &str) -> Vec<String> {
-    let mut links: Vec<String> = Vec::new();
-    for line in unfenced(text) {
-        let mut from = 0;
-        while let Some(off) = line[from..].find("[[") {
-            let open = from + off;
-            match link_span(line, open) {
-                Some((inner, end)) => {
-                    let target = &line[inner];
-                    let key = link_key(target);
-                    if !links.iter().any(|l| link_key(l) == key) {
-                        links.push(target.to_string());
-                    }
-                    from = end;
-                }
-                None => from = open + 1,
-            }
-        }
-    }
-    links
-}
-
-/// Rewrite every `[[X]]` whose `link_key(X) == link_key(old)` to `[[new]]`, outside fences.
-/// Returns the text unchanged when nothing matched.
-pub fn replace_links(text: &str, old: &str, new: &str) -> String {
-    let key = link_key(old);
-    let mut out = String::with_capacity(text.len());
-    let mut in_fence = false;
-    for line in text.split_inclusive('\n') {
-        let body = line.strip_suffix('\n').unwrap_or(line);
-        if body.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-            out.push_str(line);
-            continue;
-        }
-        if in_fence {
-            out.push_str(line);
-            continue;
-        }
-        let mut from = 0;
-        while let Some(off) = body[from..].find("[[") {
-            let open = from + off;
-            match link_span(body, open) {
-                Some((inner, end)) => {
-                    if link_key(&body[inner.clone()]) == key {
-                        out.push_str(&body[from..inner.start]);
-                        out.push_str(new);
-                        out.push_str(&body[inner.end..end]);
-                    } else {
-                        out.push_str(&body[from..end]);
-                    }
-                    from = end;
-                }
-                None => {
-                    out.push_str(&body[from..open + 1]);
-                    from = open + 1;
-                }
-            }
-        }
-        out.push_str(&line[from..]);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,24 +509,76 @@ mod tests {
     }
 
     #[test]
-    fn links_parse_and_dedup() {
-        assert_eq!(
-            links_of("see [[Weekly plan]] and [[weekly PLAN]] and [[a[b]]"),
-            vec!["Weekly plan"]
-        );
-        assert_eq!(links_of("```\n[[x]]\n```\n"), Vec::<String>::new());
-        assert_eq!(links_of("[[ ]] [[a]][[b]]"), vec!["a", "b"]);
+    fn plain_task_round_trips_with_no_frontmatter() {
+        let text = compose(Meta::default(), "# Buy milk\n");
+        assert_eq!(text, "# Buy milk\n");
+        let t = SystemTime::UNIX_EPOCH;
+        let task = Task::from_text(0, "/x.md".into(), text, t, t);
+        assert_eq!(task.title, "Buy milk");
+        assert_eq!(task.due, None);
+        assert!(!task.done);
     }
 
     #[test]
-    fn replace_links_is_case_insensitive_and_keeps_other_text() {
+    fn frontmatter_round_trips_metadata() {
+        let meta = Meta {
+            due: NaiveDate::from_ymd_opt(2026, 11, 2),
+            time: NaiveTime::from_hms_opt(19, 30, 0),
+            priority: Some(Priority::High),
+            done: false,
+            recur: Some(Recur::Weekly),
+        };
+        let text = compose(meta, "# Water the plants\n\nFront porch too.\n");
+        assert!(text.starts_with("+++\n"));
+        let t = SystemTime::UNIX_EPOCH;
+        let task = Task::from_text(0, "/x.md".into(), text, t, t);
+        assert_eq!(task.title, "Water the plants");
+        assert_eq!(task.due, meta.due);
+        assert_eq!(task.time, meta.time);
+        assert_eq!(task.priority, Some(Priority::High));
+        assert_eq!(task.recur, Some(Recur::Weekly));
+        assert_eq!(task.body(), "# Water the plants\n\nFront porch too.\n");
+    }
+
+    #[test]
+    fn due_status_classifies_relative_to_now() {
+        let t = SystemTime::UNIX_EPOCH;
+        let today = NaiveDate::from_ymd_opt(2026, 11, 5).unwrap();
+        let now = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+        let make = |due: &str, time: Option<&str>, done: bool| {
+            let meta = Meta {
+                due: parse_date(due),
+                time: time.and_then(parse_time),
+                priority: None,
+                done,
+                recur: None,
+            };
+            Task::from_text(0, "/x.md".into(), compose(meta, "# T\n"), t, t)
+        };
         assert_eq!(
-            replace_links("[[Old]] · [[old]] · [[Older]]", "old", "New"),
-            "[[New]] · [[New]] · [[Older]]"
+            make("2026-11-01", None, false).due_status(today, now),
+            Some(DueStatus::Overdue)
         );
         assert_eq!(
-            replace_links("x [[ old ]]\n```\n[[old]]\n```\n[[old]]", "old", "N"),
-            "x [[ N ]]\n```\n[[old]]\n```\n[[N]]"
+            make("2026-11-05", Some("09:00"), false).due_status(today, now),
+            Some(DueStatus::Overdue)
+        );
+        assert_eq!(
+            make("2026-11-05", Some("18:00"), false).due_status(today, now),
+            Some(DueStatus::DueToday)
+        );
+        assert_eq!(
+            make("2026-11-05", None, false).due_status(today, now),
+            Some(DueStatus::DueToday)
+        );
+        assert_eq!(
+            make("2026-11-09", None, false).due_status(today, now),
+            Some(DueStatus::Upcoming)
+        );
+        assert_eq!(make("2026-11-01", None, true).due_status(today, now), None);
+        assert_eq!(
+            Task::from_text(0, "/x.md".into(), "# T\n".into(), t, t).due_status(today, now),
+            None
         );
     }
 }

@@ -16,7 +16,6 @@ enum Target {
     StatusHelp,
     StatusSort,
     StatusFilter,
-    StatusBacklinks,
     SettingsLink,
     TreeHeader,
     Tree,
@@ -50,7 +49,8 @@ impl App {
         let preview = self.active_tab().is_some_and(|t| t.preview);
         if down && self.hits.separator.contains(pos) {
             // The sidebar starts `sidebar_width` columns left of the separator line.
-            let start = (self.hits.separator.x + 1).saturating_sub(self.cfg.appearance.sidebar_width);
+            let start =
+                (self.hits.separator.x + 1).saturating_sub(self.cfg.appearance.sidebar_width);
             self.sidebar_drag = Some(start);
             return;
         }
@@ -101,11 +101,6 @@ impl App {
                 Some(Target::StatusHelp) => self.open_help(),
                 Some(Target::StatusSort) => self.cycle_sort(),
                 Some(Target::StatusFilter) => self.reveal_filter(),
-                Some(Target::StatusBacklinks) => {
-                    if let Some(p) = self.active_tab().map(|t| t.path.clone()) {
-                        self.open_backlinks(p);
-                    }
-                }
                 Some(Target::SettingsLink) => self.open_settings(),
                 Some(Target::TreeHeader) => {
                     self.tree_folded = !self.tree_folded;
@@ -149,21 +144,15 @@ impl App {
                             .and_then(markdown::list_line)
                             .and_then(|it| it.checkbox)
                             .is_some_and(|b| (b..b + 3).contains(&cur.col));
-                        // Ctrl+click: `[[link]]` opens the task, `#tag` filters the list.
+                        // Ctrl+click a `#tag` to filter the list.
                         let ctrl = m.modifiers.contains(KeyModifiers::CONTROL);
-                        let link = ctrl
-                            .then(|| line.as_deref().and_then(|l| markdown::link_at(l, cur.col)))
-                            .flatten();
                         let tag = ctrl
                             .then(|| line.as_deref().and_then(|l| markdown::tag_at(l, cur.col)))
                             .flatten();
                         if on_box {
                             self.toggle_checkbox();
                         }
-                        if let Some(t) = link {
-                            let from = self.tabs[self.active].path.clone();
-                            self.open_link(&t, &from);
-                        } else if let Some(tag) = tag {
+                        if let Some(tag) = tag {
                             self.filter_by_tag(&tag);
                         }
                     }
@@ -243,16 +232,6 @@ impl App {
                     self.overlay = Overlay::None;
                 }
             }
-            Overlay::Backlinks(_) => {
-                if !down {
-                    return;
-                }
-                if let Some(i) = self.hits.overlay_row(pos) {
-                    self.open_backlink(i);
-                } else if !self.hits.overlay.contains(pos) {
-                    self.overlay = Overlay::None;
-                }
-            }
             Overlay::Menu(menu) => match m.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     if let Some(i) = self.hits.overlay_row(pos) {
@@ -289,7 +268,7 @@ impl App {
         if let Some(&(i, _)) = h.tabs.iter().find(|(_, r)| r.contains(pos)) {
             return Some(Target::Tab(i));
         }
-        let flat: [(Rect, Target); 11] = [
+        let flat: [(Rect, Target); 10] = [
             (h.tab_close, Target::TabClose),
             (h.tab_new, Target::TabNew),
             (h.sidebar_toggle, Target::PanelSwitch),
@@ -297,7 +276,6 @@ impl App {
             (h.status_help, Target::StatusHelp),
             (h.status_sort, Target::StatusSort),
             (h.status_filter, Target::StatusFilter),
-            (h.status_backlinks, Target::StatusBacklinks),
             (h.settings_link, Target::SettingsLink),
             (h.tree_header, Target::TreeHeader),
             (h.search, Target::Search),
