@@ -112,9 +112,18 @@ impl App {
                     self.focus = Pane::List;
                 }
                 Some(Target::ListRow(i)) => {
+                    let row = self.list_offset + i;
+                    // The leading ` [ ]`/` [x]` glyph toggles completion without opening the task.
+                    if pos.x < self.hits.list.x + 5
+                        && self.filter != Filter::Trash
+                        && let Some(&idx) = self.visible.get(row)
+                    {
+                        let path = self.active_tasks()[idx].path.clone();
+                        self.toggle_done_path(path);
+                        return;
+                    }
                     self.search_active = false;
                     self.focus = Pane::List;
-                    let row = self.list_offset + i;
                     self.select_list(row);
                     // Double-click pins the tab and focuses the editor.
                     let now = Instant::now();

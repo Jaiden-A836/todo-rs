@@ -217,6 +217,51 @@ fn alt_x_toggles_the_checkbox() {
 }
 
 #[test]
+fn space_in_list_toggles_completion_and_advances_recurring_due_dates() {
+    let mut f = fixture(&[
+        ("a.md", "# A\n"),
+        (
+            "b.md",
+            "+++\ndue = \"2026-01-01\"\nrecur = \"weekly\"\n+++\n\n# B\n",
+        ),
+    ]);
+    let app = &mut f.app;
+    app.focus = Pane::List;
+
+    let i = list_index(app, "a.md");
+    app.select_list(i);
+    app.on_key(key(KeyCode::Char(' ')));
+    let a = app
+        .store
+        .tasks
+        .iter()
+        .find(|t| t.path.file_name().unwrap() == "a.md")
+        .unwrap();
+    assert!(a.done);
+    app.on_key(key(KeyCode::Char(' ')));
+    let a = app
+        .store
+        .tasks
+        .iter()
+        .find(|t| t.path.file_name().unwrap() == "a.md")
+        .unwrap();
+    assert!(!a.done);
+
+    // A recurring task advances its due date instead of being marked done.
+    let i = list_index(app, "b.md");
+    app.select_list(i);
+    app.on_key(key(KeyCode::Char(' ')));
+    let b = app
+        .store
+        .tasks
+        .iter()
+        .find(|t| t.path.file_name().unwrap() == "b.md")
+        .unwrap();
+    assert!(!b.done);
+    assert_eq!(b.due, chrono::NaiveDate::from_ymd_opt(2026, 1, 8));
+}
+
+#[test]
 fn ctrl_t_from_editor_creates_a_task_in_the_current_folder() {
     let mut f = fixture(&[("a.md", "# A\n")]);
     let app = &mut f.app;

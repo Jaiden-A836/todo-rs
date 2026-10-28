@@ -518,6 +518,10 @@ impl App {
         match &self.filter {
             Filter::All => "All tasks".to_string(),
             Filter::Trash => "trash".to_string(),
+            Filter::Today => "Today".to_string(),
+            Filter::Upcoming => "Upcoming".to_string(),
+            Filter::Overdue => "Overdue".to_string(),
+            Filter::Completed => "Completed".to_string(),
             Filter::Tag(t) => format!("#{t}"),
             Filter::Folder(d) => self.store.folder_label(d),
         }
@@ -572,7 +576,13 @@ impl App {
             _ => {}
         }
         let prev = self.tree_rows.get(self.tree_sel).cloned();
-        let mut rows = vec![TreeRow::All];
+        let mut rows = vec![
+            TreeRow::Today,
+            TreeRow::Upcoming,
+            TreeRow::Overdue,
+            TreeRow::All,
+            TreeRow::Completed,
+        ];
         rows.extend(
             build_folder_tree(&self.store, &self.collapsed)
                 .into_iter()
@@ -602,7 +612,9 @@ impl App {
         } else {
             &self.store.tasks
         };
-        let mut visible = index::visible(tasks, &self.filter, &query, &mut self.matcher);
+        let (now, today) = self.now();
+        let mut visible =
+            index::visible(tasks, &self.filter, &query, &mut self.matcher, today, now);
         if query.trim().is_empty() {
             match self.sort {
                 SortMode::Modified => {}

@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+use chrono::Local;
 use nucleo_matcher::Matcher;
 
 use crate::index::{self, Filter};
@@ -69,19 +70,41 @@ pub(super) fn find_folder(store: &Store, key: &str) -> Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("no folder {key}"))
 }
 
-/// Visible tasks for `ls`/`search`: tag and folder filters, fuzzy `query`, best first.
+/// `--status` value → a view filter; errors on anything else.
+pub(super) fn status_filter(status: &str) -> Result<Filter> {
+    match status {
+        "today" => Ok(Filter::Today),
+        "upcoming" => Ok(Filter::Upcoming),
+        "overdue" => Ok(Filter::Overdue),
+        "done" | "completed" => Ok(Filter::Completed),
+        other => bail!("invalid --status {other:?} (try today, upcoming, overdue, done)"),
+    }
+}
+
+/// Visible tasks for `ls`/`search`: tag, status and folder filters, fuzzy `query`, best first.
 pub(super) fn list(
     store: &Store,
     query: &str,
     tag: Option<&str>,
+    status: Option<&str>,
     folder: Option<&str>,
     limit: Option<usize>,
 ) -> Result<Vec<usize>> {
-    let filter = tag
-        .map(|t| Filter::Tag(t.trim().trim_start_matches('#').to_lowercase()))
-        .unwrap_or(Filter::All);
+    let filter = match (tag, status) {
+        (Some(t), _) => Filter::Tag(t.trim().trim_start_matches('#').to_lowercase()),
+        (None, Some(s)) => status_filter(s)?,
+        (None, None) => Filter::All,
+    };
     let mut matcher = Matcher::new(nucleo_matcher::Config::DEFAULT);
-    let mut idx = index::visible(&store.tasks, &filter, query, &mut matcher);
+    let now = Local::now();
+    let mut idx = index::visible(
+        &store.tasks,
+        &filter,
+        query,
+        &mut matcher,
+        now.date_naive(),
+        now.time(),
+    );
     if let Some(f) = folder {
         let dir = find_folder(store, f)?;
         idx.retain(|&i| store.tasks[i].path.starts_with(&dir));

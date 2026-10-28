@@ -45,6 +45,9 @@ pub enum Cmd {
         /// Only tasks with this tag (or a nested one)
         #[arg(long)]
         tag: Option<String>,
+        /// Only tasks in this view: today, upcoming, overdue, done
+        #[arg(long)]
+        status: Option<String>,
         /// Only tasks under this folder (path or `root/sub` label)
         #[arg(long)]
         folder: Option<String>,
@@ -58,6 +61,9 @@ pub enum Cmd {
         /// Only tasks with this tag (or a nested one)
         #[arg(long)]
         tag: Option<String>,
+        /// Only tasks in this view: today, upcoming, overdue, done
+        #[arg(long)]
+        status: Option<String>,
         /// Only tasks under this folder (path or `root/sub` label)
         #[arg(long)]
         folder: Option<String>,
@@ -145,17 +151,37 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
     }
     let mut store = Store::load(&cfg.roots)?;
     match cmd {
-        Cmd::Ls { tag, folder, limit } => {
-            let idx = list(&store, "", tag.as_deref(), folder.as_deref(), limit)?;
+        Cmd::Ls {
+            tag,
+            status,
+            folder,
+            limit,
+        } => {
+            let idx = list(
+                &store,
+                "",
+                tag.as_deref(),
+                status.as_deref(),
+                folder.as_deref(),
+                limit,
+            )?;
             print_list(&store, &idx, json)
         }
         Cmd::Search {
             query,
             tag,
+            status,
             folder,
             limit,
         } => {
-            let idx = list(&store, &query, tag.as_deref(), folder.as_deref(), limit)?;
+            let idx = list(
+                &store,
+                &query,
+                tag.as_deref(),
+                status.as_deref(),
+                folder.as_deref(),
+                limit,
+            )?;
             print_list(&store, &idx, json)
         }
         Cmd::Cat { task } => {

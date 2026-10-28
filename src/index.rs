@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use chrono::{NaiveDate, NaiveTime};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Matcher, Utf32Str};
 
 use crate::store::Store;
-use crate::task::Task;
+use crate::task::{DueStatus, Task};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagRow {
@@ -144,23 +145,46 @@ pub fn build_folder_tree(store: &Store, collapsed: &HashSet<String>) -> Vec<Fold
 pub enum Filter {
     All,
     Trash,
+    /// Due today or overdue-as-of-today, not yet done.
+    Today,
+    /// Due on a later date, not yet done.
+    Upcoming,
+    /// Past due (date, or time today), not yet done.
+    Overdue,
+    Completed,
     Tag(String),
     /// Absolute directory (a root or a subfolder).
     Folder(PathBuf),
 }
 
-/// Indices into `tasks` matching `filter` and `query`, best first.
-pub fn visible(tasks: &[Task], filter: &Filter, query: &str, matcher: &mut Matcher) -> Vec<usize> {
+/// Indices into `tasks` matching `filter` and `query`, best first. `today`/`now` classify a
+/// task's due date for the `Today`/`Upcoming`/`Overdue` views.
+pub fn visible(
+    tasks: &[Task],
+    filter: &Filter,
+    query: &str,
+    matcher: &mut Matcher,
+    today: NaiveDate,
+    now: NaiveTime,
+) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..tasks.len())
         .filter(|&i| match filter {
             Filter::All | Filter::Trash => true,
+            Filter::Completed => tasks[i].done,
+            Filter::Today => tasks[i].due_status(today, now) == Some(DueStatus::DueToday),
+            Filter::Upcoming => tasks[i].due_status(today, now) == Some(DueStatus::Upcoming),
+            Filter::Overdue => tasks[i].due_status(today, now) == Some(DueStatus::Overdue),
             Filter::Tag(t) => tasks[i].tags.iter().any(|tag| is_under(tag, t)),
             Filter::Folder(d) => tasks[i].path.starts_with(d),
         })
         .collect();
     let query = query.trim();
     if query.is_empty() {
-        idx.sort_by(|&a, &b| tasks[b].modified.cmp(&tasks[a].modified));
+        if matches!(filter, Filter::Today | Filter::Upcoming | Filter::Overdue) {
+            idx.sort_by_key(|&i| (tasks[i].due, tasks[i].time));
+        } else {
+            idx.sort_by(|&a, &b| tasks[b].modified.cmp(&tasks[a].modified));
+        }
         return idx;
     }
     let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
@@ -186,6 +210,14 @@ mod tests {
     use super::*;
     use crate::store::Root;
     use std::time::SystemTime;
+
+    fn today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()
+    }
+
+    fn now() -> NaiveTime {
+        NaiveTime::from_hms_opt(12, 0, 0).unwrap()
+    }
 
     fn task(text: &str) -> Task {
         task_at("/x.md", text)
@@ -234,13 +266,63 @@ mod tests {
         let tasks = vec![task("#work/project"), task("#workshop"), task("#home")];
         let mut m = Matcher::new(nucleo_matcher::Config::DEFAULT);
         assert_eq!(
-            visible(&tasks, &Filter::Tag("work".into()), "", &mut m),
+            visible(
+                &tasks,
+                &Filter::Tag("work".into()),
+                "",
+                &mut m,
+                today(),
+                now()
+            ),
             vec![0]
         );
-        assert_eq!(visible(&tasks, &Filter::All, "home", &mut m), vec![2]);
         assert_eq!(
-            visible(&tasks, &Filter::All, "zzz", &mut m),
+            visible(&tasks, &Filter::All, "home", &mut m, today(), now()),
+            vec![2]
+        );
+        assert_eq!(
+            visible(&tasks, &Filter::All, "zzz", &mut m, today(), now()),
             Vec::<usize>::new()
+        );
+    }
+
+    #[test]
+    fn status_filters_classify_by_due_date_and_done() {
+        use crate::task::Meta;
+        use crate::task::compose;
+        let t = SystemTime::UNIX_EPOCH;
+        let make = |due: &str, done: bool| {
+            let meta = Meta {
+                due: NaiveDate::parse_from_str(due, "%Y-%m-%d").ok(),
+                time: None,
+                priority: None,
+                done,
+                recur: None,
+            };
+            Task::from_text(0, "/x.md".into(), compose(meta, "# T\n"), t, t)
+        };
+        let tasks = vec![
+            make("2025-12-01", false), // overdue
+            make("2026-01-01", false), // today
+            make("2026-02-01", false), // upcoming
+            make("2025-12-01", true),  // done, drops out of due views
+        ];
+        let mut m = Matcher::new(nucleo_matcher::Config::DEFAULT);
+        assert_eq!(
+            visible(&tasks, &Filter::Overdue, "", &mut m, today(), now()),
+            vec![0]
+        );
+        assert_eq!(
+            visible(&tasks, &Filter::Today, "", &mut m, today(), now()),
+            vec![1]
+        );
+        assert_eq!(
+            visible(&tasks, &Filter::Upcoming, "", &mut m, today(), now()),
+            vec![2]
+        );
+        assert_eq!(
+            visible(&tasks, &Filter::Completed, "", &mut m, today(), now()),
+            vec![3]
         );
     }
 
@@ -295,12 +377,21 @@ mod tests {
                 &store.tasks,
                 &Filter::Folder("/r/a/work".into()),
                 "",
-                &mut m
+                &mut m,
+                today(),
+                now(),
             ),
             vec![0]
         );
         assert_eq!(
-            visible(&store.tasks, &Filter::Folder("/r/a".into()), "", &mut m),
+            visible(
+                &store.tasks,
+                &Filter::Folder("/r/a".into()),
+                "",
+                &mut m,
+                today(),
+                now()
+            ),
             vec![0, 1]
         );
     }

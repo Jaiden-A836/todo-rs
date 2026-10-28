@@ -85,7 +85,35 @@ pub(super) fn draw_tree(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hit
             format!("{}{g}", " ".repeat(depth * TREE_INDENT as usize))
         };
         let row_bg = Style::new().bg(surface());
+        let (now_t, today) = app.now();
+        let status_count = |want: crate::task::DueStatus| {
+            app.store
+                .tasks
+                .iter()
+                .filter(|t| t.due_status(today, now_t) == Some(want))
+                .count()
+        };
         let (label, count, style): (String, Option<usize>, Style) = match row {
+            TreeRow::Today => (
+                "Today".into(),
+                Some(status_count(crate::task::DueStatus::DueToday)),
+                row_bg.fg(warn()),
+            ),
+            TreeRow::Upcoming => (
+                "Upcoming".into(),
+                Some(status_count(crate::task::DueStatus::Upcoming)),
+                row_bg,
+            ),
+            TreeRow::Overdue => (
+                "Overdue".into(),
+                Some(status_count(crate::task::DueStatus::Overdue)),
+                row_bg.fg(err()),
+            ),
+            TreeRow::Completed => (
+                "Completed".into(),
+                Some(app.store.tasks.iter().filter(|t| t.done).count()),
+                row_bg,
+            ),
             TreeRow::All => ("All tasks".into(), Some(app.store.tasks.len()), row_bg),
             TreeRow::Trash => ("Trash".into(), Some(app.store.trash.len()), row_bg),
             TreeRow::Header("tags") => (
@@ -179,6 +207,28 @@ pub(super) fn date_of(task: &Task, sort: SortMode, dates: Dates) -> String {
     }
 }
 
+/// `(label, color)` for a task's due date, color-coded by urgency; `None` when it has no due
+/// date (the caller falls back to the plain modified/created date).
+fn due_badge(
+    task: &Task,
+    today: chrono::NaiveDate,
+    now: chrono::NaiveTime,
+) -> Option<(String, Style)> {
+    let due = task.due?;
+    let status = task.due_status(today, now);
+    let label = match status {
+        Some(task::DueStatus::Overdue) => format!("overdue {}", due.format("%d %b")).to_lowercase(),
+        Some(task::DueStatus::DueToday) => "today".to_string(),
+        _ => due.format("%d %b").to_string().to_lowercase(),
+    };
+    let color = match status {
+        Some(task::DueStatus::Overdue) => err(),
+        Some(task::DueStatus::DueToday) => warn(),
+        _ => muted(),
+    };
+    Some((label, Style::new().fg(color)))
+}
+
 pub(super) fn draw_list(f: &mut Frame, app: &mut App, inner: Rect, hits: &mut Hits) {
     let focused = app.focus == Pane::List;
     if inner.width < 4 || inner.height < 1 {
@@ -227,6 +277,10 @@ pub(super) fn draw_list(f: &mut Frame, app: &mut App, inner: Rect, hits: &mut Hi
             match &app.filter {
                 Filter::All => vec!["no tasks yet".into(), "ctrl+t to create".into()],
                 Filter::Trash => vec!["trash is empty".into()],
+                Filter::Today => vec!["nothing due today".into()],
+                Filter::Upcoming => vec!["nothing scheduled".into()],
+                Filter::Overdue => vec!["nothing overdue".into()],
+                Filter::Completed => vec!["nothing completed yet".into()],
                 Filter::Tag(t) => vec![format!("no tasks with #{t}")],
                 Filter::Folder(_) => vec!["empty folder".into(), "ctrl+t to create".into()],
             }
@@ -271,27 +325,44 @@ pub(super) fn draw_list(f: &mut Frame, app: &mut App, inner: Rect, hits: &mut Hi
             Style::new().bg(surface()).fg(muted())
         };
         let date = date_of(task, app.sort, dates);
+        let (now_t, today) = app.now();
+        let due = due_badge(task, today, now_t);
+        let box_glyph = if task.done { "[x]" } else { "[ ]" };
+        let pr_glyph = task.priority.map(|p| p.glyph()).unwrap_or(" ");
+        let prefix = format!("{box_glyph}{pr_glyph} ");
+        let title_style = if task.done {
+            title_style.add_modifier(Modifier::CROSSED_OUT)
+        } else {
+            title_style
+        };
+        let tw = w.saturating_sub(prefix.chars().count());
         if compact {
-            // ` title ……… date`
-            let date_w = date.chars().count();
-            let title = truncate(&task.title, w.saturating_sub(date_w + 2));
-            let pad = w.saturating_sub(title.chars().count() + date_w + 1);
+            // ` [ ] title ……… due/date`
+            let tail = due
+                .as_ref()
+                .map(|(l, _)| l.clone())
+                .unwrap_or_else(|| date.clone());
+            let tail_w = tail.chars().count();
+            let title = truncate(&task.title, tw.saturating_sub(tail_w + 2));
+            let pad = tw.saturating_sub(title.chars().count() + tail_w + 1);
+            let tail_style = due.map(|(_, s)| s).unwrap_or(sub_style);
             lines.push(Line::from(vec![
-                Span::styled(format!(" {title}{}", " ".repeat(pad)), title_style),
-                Span::styled(format!("{date} "), sub_style),
+                Span::styled(format!(" {prefix}{title}{}", " ".repeat(pad)), title_style),
+                Span::styled(format!("{tail} "), tail_style),
             ]));
         } else {
-            let title = truncate(&task.title, w);
-            let pad = w.saturating_sub(title.chars().count());
+            let title = truncate(&task.title, tw);
+            let pad = tw.saturating_sub(title.chars().count());
             lines.push(Line::from(Span::styled(
-                format!(" {title}{}", " ".repeat(pad)),
+                format!(" {prefix}{title}{}", " ".repeat(pad)),
                 title_style,
             )));
             let preview = task.preview();
+            let tail = due.map(|(l, _)| l).unwrap_or(date);
             let sub = if preview.is_empty() {
-                date
+                tail
             } else {
-                format!("{date} · {preview}")
+                format!("{tail} · {preview}")
             };
             let sub = truncate(&sub, w);
             let pad = w.saturating_sub(sub.chars().count());

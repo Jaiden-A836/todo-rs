@@ -22,6 +22,10 @@ impl App {
         self.sort = SortMode::parse(&s.sort);
         self.filter = match s.filter.as_str() {
             "trash" => Filter::Trash,
+            "today" => Filter::Today,
+            "upcoming" => Filter::Upcoming,
+            "overdue" => Filter::Overdue,
+            "completed" => Filter::Completed,
             f if f.starts_with("folder:") => Filter::Folder(PathBuf::from(&f["folder:".len()..])),
             f if f.starts_with("tag:") => Filter::Tag(f["tag:".len()..].to_string()),
             _ => Filter::All,
@@ -56,6 +60,10 @@ impl App {
             filter: match &self.filter {
                 Filter::All => "all".to_string(),
                 Filter::Trash => "trash".to_string(),
+                Filter::Today => "today".to_string(),
+                Filter::Upcoming => "upcoming".to_string(),
+                Filter::Overdue => "overdue".to_string(),
+                Filter::Completed => "completed".to_string(),
                 Filter::Folder(d) => format!("folder:{}", d.display()),
                 Filter::Tag(t) => format!("tag:{t}"),
             },

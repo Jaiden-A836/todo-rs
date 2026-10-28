@@ -4,7 +4,11 @@ use super::*;
 
 #[derive(Debug, Clone)]
 pub enum TreeRow {
+    Today,
+    Upcoming,
+    Overdue,
     All,
+    Completed,
     Folder(FolderRow),
     Trash,
     Header(&'static str),
@@ -23,7 +27,12 @@ impl TreeRow {
     /// Identity (ignores counts).
     pub(super) fn same_as(&self, other: &TreeRow) -> bool {
         match (self, other) {
-            (TreeRow::All, TreeRow::All) | (TreeRow::Trash, TreeRow::Trash) => true,
+            (TreeRow::All, TreeRow::All)
+            | (TreeRow::Trash, TreeRow::Trash)
+            | (TreeRow::Today, TreeRow::Today)
+            | (TreeRow::Upcoming, TreeRow::Upcoming)
+            | (TreeRow::Overdue, TreeRow::Overdue)
+            | (TreeRow::Completed, TreeRow::Completed) => true,
             (TreeRow::Header(a), TreeRow::Header(b)) => a == b,
             (TreeRow::Folder(a), TreeRow::Folder(b)) => a.dir == b.dir,
             (TreeRow::Tag(a), TreeRow::Tag(b)) => a.path == b.path,
@@ -35,6 +44,10 @@ impl TreeRow {
         match self {
             TreeRow::All => Some(Filter::All),
             TreeRow::Trash => Some(Filter::Trash),
+            TreeRow::Today => Some(Filter::Today),
+            TreeRow::Upcoming => Some(Filter::Upcoming),
+            TreeRow::Overdue => Some(Filter::Overdue),
+            TreeRow::Completed => Some(Filter::Completed),
             TreeRow::Folder(f) => Some(Filter::Folder(f.dir.clone())),
             TreeRow::Tag(t) => Some(Filter::Tag(t.path.clone())),
             TreeRow::Header(_) => None,
