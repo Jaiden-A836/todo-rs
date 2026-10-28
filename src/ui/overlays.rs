@@ -12,7 +12,12 @@ pub(super) fn draw_confirm(
     let question = match action {
         ConfirmAction::Purge(_) => "delete this task permanently?".to_string(),
         ConfirmAction::TrashMany(paths) => {
-            format!("move {} tasks to trash?", paths.len())
+            let n = paths.len();
+            if n == 1 {
+                "move 1 task to trash?".to_string()
+            } else {
+                format!("move {n} tasks to trash?")
+            }
         }
         ConfirmAction::DeleteFolder(d) => format!(
             "delete folder \"{}\" and move its tasks to trash?",

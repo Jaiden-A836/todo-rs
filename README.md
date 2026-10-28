@@ -97,7 +97,7 @@ due date. A task in a folder still appears in Today when it is due today.
 **Task list**: `j`/`k` move, `enter`/`l` edit the structured fields, `space`
 complete/reopen, `v` select, `V` select all visible, `J`/`K` extend the selection,
 `e` set date/time on the selection (blank fields are left alone; `alt+d` / `alt+t`
-clear them), `/` search, `d` trash (confirms when several are selected), `u` undo,
+clear them), `/` search, `d` trash (asks first), `u` undo,
 `r` restore, `m` move to folder, `B` batch create, `s` cycle sort, `gg`/`G` top/bottom.
 
 **Folder tree**: `enter` filter, `space` fold, `N`/`R`/`D` new/rename/delete folder,

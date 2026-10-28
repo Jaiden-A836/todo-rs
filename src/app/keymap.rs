@@ -169,7 +169,7 @@ pub const BINDINGS: &[Binding] = &[
     doc(List, "e", "edit date/time of selection"),
     doc(List, "B", "batch create"),
     doc(List, "/", "search"),
-    doc(List, "d", "trash (in trash: delete)"),
+    doc(List, "d", "trash (asks first; in trash: delete)"),
     doc(List, "u", "undo trash"),
     doc(List, "r", "restore (trash)"),
     doc(List, "m", "move to folder"),

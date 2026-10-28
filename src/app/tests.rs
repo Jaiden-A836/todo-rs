@@ -149,6 +149,8 @@ fn trash_after_title_change_uses_the_renamed_path() {
     type_str(app, "Groceries");
     app.focus = Pane::List;
     app.on_key(key(KeyCode::Char('d')));
+    assert_eq!(app.store.tasks.len(), 1);
+    app.on_key(key(KeyCode::Char('y')));
     assert!(app.store.tasks.is_empty());
     assert_eq!(app.store.trash.len(), 1);
     assert!(f.dir.join(".Trash/groceries.md").exists());
@@ -551,6 +553,26 @@ fn clearing_a_date_keeps_the_task() {
     assert_eq!(task.title, "Dated");
     assert!(task.due.is_none());
     assert!(task.description().contains("body"));
+}
+
+#[test]
+fn trash_one_confirms_and_esc_keeps_the_task() {
+    let mut f = fixture(&[("a.md", "# A\n")]);
+    let app = &mut f.app;
+    app.focus = Pane::List;
+    app.on_key(key(KeyCode::Char('d')));
+    assert_eq!(app.store.tasks.len(), 1);
+    assert!(matches!(
+        app.overlay,
+        Overlay::Confirm(ConfirmAction::TrashMany(ref p)) if p.len() == 1
+    ));
+    app.on_key(key(KeyCode::Esc));
+    assert_eq!(app.store.tasks.len(), 1);
+    assert!(app.store.trash.is_empty());
+    app.on_key(key(KeyCode::Char('d')));
+    app.on_key(key(KeyCode::Char('y')));
+    assert!(app.store.tasks.is_empty());
+    assert_eq!(app.store.trash.len(), 1);
 }
 
 #[test]

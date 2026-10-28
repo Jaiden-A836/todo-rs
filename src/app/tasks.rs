@@ -31,14 +31,15 @@ impl App {
             self.overlay = Overlay::Confirm(ConfirmAction::Purge(path));
             return;
         }
-        let paths = self.action_paths();
-        if paths.len() > 1 {
-            self.overlay = Overlay::Confirm(ConfirmAction::TrashMany(paths));
+        self.confirm_trash(self.action_paths());
+    }
+
+    /// Ask before moving tasks to trash. Esc leaves them in place; `u` can undo after yes.
+    pub(super) fn confirm_trash(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
             return;
         }
-        if let Some(path) = paths.into_iter().next() {
-            self.trash_path(path);
-        }
+        self.overlay = Overlay::Confirm(ConfirmAction::TrashMany(paths));
     }
 
     pub(super) fn trash_path(&mut self, mut path: PathBuf) {

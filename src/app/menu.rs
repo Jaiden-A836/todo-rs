@@ -216,7 +216,7 @@ impl App {
                 self.focus = Pane::Editor;
             }
             A::MoveTask(p) => self.open_picker_for(p),
-            A::TrashTask(p) => self.trash_path(p),
+            A::TrashTask(p) => self.confirm_trash(vec![p]),
             A::RestoreTask(p) => {
                 if let Some(t) = self.store.trash.iter().position(|n| n.path == p) {
                     match self.store.restore(t) {
