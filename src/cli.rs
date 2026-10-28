@@ -1,8 +1,11 @@
 //! Headless subcommands over `Store`; a running TUI sees the changes through its watcher.
 
 mod edit;
+mod importexport;
 mod lookup;
 mod out;
+
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use chrono::Local;
@@ -12,6 +15,7 @@ use crate::store::Store;
 use crate::task::{self, Priority, Recur};
 
 use edit::{appended, new_text, read_stdin, save};
+use importexport::{ExportItem, export_items, import_items, to_markdown};
 use lookup::{find, find_folder, find_trashed, list};
 use out::{emit, print_json, print_list};
 
@@ -142,6 +146,29 @@ pub enum Cmd {
     Restore {
         /// Trashed task id (`root/sub/stem`, with or without `.Trash/`), path, or unique stem
         task: String,
+    },
+    /// Export tasks: lossless JSON (for `import`) or human-readable Markdown
+    Export {
+        /// Lossless JSON instead of human-readable Markdown
+        #[arg(long)]
+        json: bool,
+        /// Only tasks under this folder (path or `root/sub` label)
+        #[arg(long)]
+        folder: Option<String>,
+        /// Write to this file instead of stdout
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Import tasks from a JSON export (see `export --json`)
+    Import {
+        /// JSON file to read (defaults to stdin)
+        file: Option<PathBuf>,
+        /// Import into this folder instead of each task's original one
+        #[arg(long)]
+        folder: Option<String>,
+        /// Replace a task whose title already exists in the target folder
+        #[arg(long)]
+        overwrite: bool,
     },
 }
 
@@ -290,6 +317,58 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
             let t = find_trashed(&store, &task)?;
             store.restore(t)?;
             emit(&store, 0, json, |id| format!("restored {id}"))
+        }
+        Cmd::Export {
+            json: as_json,
+            folder,
+            out,
+        } => {
+            let idx = list(&store, "", None, None, folder.as_deref(), None)?;
+            let items = export_items(&store, &idx);
+            let text = if as_json || json {
+                serde_json::to_string_pretty(&items)?
+            } else {
+                to_markdown(&items)
+            };
+            match out {
+                Some(p) => {
+                    std::fs::write(&p, &text).with_context(|| format!("writing {}", p.display()))?
+                }
+                None => print!("{text}"),
+            }
+            Ok(())
+        }
+        Cmd::Import {
+            file,
+            folder,
+            overwrite,
+        } => {
+            let text = match file {
+                Some(p) => std::fs::read_to_string(&p)
+                    .with_context(|| format!("reading {}", p.display()))?,
+                None => read_stdin()?,
+            };
+            let items: Vec<ExportItem> = serde_json::from_str(&text)
+                .context("invalid import JSON (expected `export --json` output)")?;
+            let dir = folder
+                .as_deref()
+                .map(|f| find_folder(&store, f))
+                .transpose()?;
+            let report = import_items(&mut store, items, dir.as_deref(), overwrite)?;
+            if json {
+                print_json(&report)
+            } else {
+                println!(
+                    "{} created, {} overwritten, {} skipped (already exist)",
+                    report.created.len(),
+                    report.overwritten.len(),
+                    report.skipped.len()
+                );
+                for id in &report.skipped {
+                    println!("  skipped: {id} (use --overwrite to replace)");
+                }
+                Ok(())
+            }
         }
     }
 }

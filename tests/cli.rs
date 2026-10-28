@@ -308,3 +308,61 @@ fn write_refuses_empty_text() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("empty text"));
     assert_eq!(fs::read_to_string(v.dir.join("a.md")).unwrap(), "# A\n");
 }
+
+#[test]
+fn export_json_round_trips_through_import() {
+    let v1 = Vault::new();
+    v1.ok(&[
+        "new",
+        "Water plants",
+        "--due",
+        "2026-11-02",
+        "--priority",
+        "high",
+    ]);
+    let exported = v1.ok(&["export", "--json"]);
+    let items: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    assert_eq!(items[0]["title"], "Water plants");
+    assert!(items[0]["text"].as_str().unwrap().contains("due ="));
+
+    let v2 = Vault::new();
+    let report = v2.ok_stdin(&["import"], &exported);
+    assert!(report.contains("1 created"));
+    assert_eq!(
+        v2.ok(&["cat", "water-plants"]),
+        v1.ok(&["cat", "water-plants"])
+    );
+
+    // Importing again without --overwrite skips the now-existing title.
+    let report = v2.ok_stdin(&["import"], &exported);
+    assert!(report.contains("0 created"));
+    assert!(report.contains("1 skipped"));
+    assert!(report.contains("skipped: vault/water-plants"));
+
+    let report = v2.ok_stdin(&["import", "--overwrite"], &exported);
+    assert!(report.contains("1 overwritten"));
+}
+
+#[test]
+fn export_markdown_is_human_readable() {
+    let v = Vault::new();
+    v.ok(&["new", "Groceries"]);
+    let out = v.ok(&["export"]);
+    assert!(out.contains("<!-- vault/groceries -->"));
+    assert!(out.contains("# Groceries"));
+}
+
+#[test]
+fn import_rejects_invalid_json() {
+    let v = Vault::new();
+    let mut child = v
+        .cmd(&["import"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"not json").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid import JSON"));
+}
