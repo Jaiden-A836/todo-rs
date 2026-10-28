@@ -73,9 +73,9 @@ impl App {
                     _ => self.query_handler.on_event(Event::Key(k), &mut self.prompt),
                 }
             }
-            Overlay::Picker(note) => match (k.code, ctrl) {
+            Overlay::Picker(task) => match (k.code, ctrl) {
                 (KeyCode::Esc, _) => self.overlay = Overlay::None,
-                (KeyCode::Enter, _) => self.submit_picker(note),
+                (KeyCode::Enter, _) => self.submit_picker(task),
                 (KeyCode::Down, _) | (KeyCode::Char('j'), true) | (KeyCode::Char('n'), true) => {
                     self.picker_sel =
                         (self.picker_sel + 1).min(self.picker_rows.len().saturating_sub(1));
@@ -173,7 +173,7 @@ impl App {
         use keymap::Action as A;
         match action {
             A::Quit => self.quit = true,
-            A::NewNote => self.new_note(),
+            A::NewTask => self.new_task(),
             A::TogglePreview => self.toggle_preview(),
             A::CloseTab => self.close_tab(self.active),
             A::NextTab => self.next_tab(),

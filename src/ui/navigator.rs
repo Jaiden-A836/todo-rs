@@ -1,4 +1,4 @@
-//! Left column: folder/tag tree and the notes list.
+//! Left column: folder/tag tree and the tasks list.
 
 use super::*;
 
@@ -86,7 +86,7 @@ pub(super) fn draw_tree(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hit
         };
         let row_bg = Style::new().bg(surface());
         let (label, count, style): (String, Option<usize>, Style) = match row {
-            TreeRow::All => ("All notes".into(), Some(app.store.notes.len()), row_bg),
+            TreeRow::All => ("All tasks".into(), Some(app.store.tasks.len()), row_bg),
             TreeRow::Trash => ("Trash".into(), Some(app.store.trash.len()), row_bg),
             TreeRow::Header("tags") => (
                 format!(
@@ -157,11 +157,11 @@ pub(super) fn draw_tree(f: &mut Frame, app: &mut App, area: Rect, hits: &mut Hit
     f.render_widget(Paragraph::new(lines), area);
 }
 
-pub(super) fn date_of(note: &Note, sort: SortMode, dates: Dates) -> String {
+pub(super) fn date_of(task: &Task, sort: SortMode, dates: Dates) -> String {
     let when = if sort == SortMode::Created {
-        note.created
+        task.created
     } else {
-        note.modified
+        task.modified
     };
     let d = DateTime::<Local>::from(when).date_naive();
     if dates == Dates::Absolute {
@@ -225,9 +225,9 @@ pub(super) fn draw_list(f: &mut Frame, app: &mut App, inner: Rect, hits: &mut Hi
             vec!["nothing matches".into()]
         } else {
             match &app.filter {
-                Filter::All => vec!["no notes yet".into(), "ctrl+t to create".into()],
+                Filter::All => vec!["no tasks yet".into(), "ctrl+t to create".into()],
                 Filter::Trash => vec!["trash is empty".into()],
-                Filter::Tag(t) => vec![format!("no notes with #{t}")],
+                Filter::Tag(t) => vec![format!("no tasks with #{t}")],
                 Filter::Folder(_) => vec!["empty folder".into(), "ctrl+t to create".into()],
             }
         };
@@ -244,12 +244,12 @@ pub(super) fn draw_list(f: &mut Frame, app: &mut App, inner: Rect, hits: &mut Hi
         app.list_offset = app.list_sel + 1 - cap;
     }
     let offset = app.list_offset;
-    let notes = app.active_notes();
+    let tasks = app.active_tasks();
     let dates = app.cfg.appearance.dates;
     let w = body.width as usize - 1;
     let mut lines: Vec<Line> = Vec::with_capacity(cap * item_h);
     for (row, &idx) in app.visible.iter().enumerate().skip(offset).take(cap) {
-        let note = &notes[idx];
+        let task = &tasks[idx];
         let selected = row == app.list_sel;
         let hilite = selected && focused;
         let title_style = if hilite {
@@ -270,24 +270,24 @@ pub(super) fn draw_list(f: &mut Frame, app: &mut App, inner: Rect, hits: &mut Hi
         } else {
             Style::new().bg(surface()).fg(muted())
         };
-        let date = date_of(note, app.sort, dates);
+        let date = date_of(task, app.sort, dates);
         if compact {
             // ` title ……… date`
             let date_w = date.chars().count();
-            let title = truncate(&note.title, w.saturating_sub(date_w + 2));
+            let title = truncate(&task.title, w.saturating_sub(date_w + 2));
             let pad = w.saturating_sub(title.chars().count() + date_w + 1);
             lines.push(Line::from(vec![
                 Span::styled(format!(" {title}{}", " ".repeat(pad)), title_style),
                 Span::styled(format!("{date} "), sub_style),
             ]));
         } else {
-            let title = truncate(&note.title, w);
+            let title = truncate(&task.title, w);
             let pad = w.saturating_sub(title.chars().count());
             lines.push(Line::from(Span::styled(
                 format!(" {title}{}", " ".repeat(pad)),
                 title_style,
             )));
-            let preview = note.preview();
+            let preview = task.preview();
             let sub = if preview.is_empty() {
                 date
             } else {

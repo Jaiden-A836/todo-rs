@@ -24,11 +24,11 @@ pub(super) fn draw_editor(f: &mut Frame, app: &mut App, area: Rect, hits: &mut H
     };
     let inner = Rect::new(x, full.y, w, full.height);
     hits.editor = inner;
-    let Some(note) = app.current_note() else {
-        centered_text(f, inner, vec!["no open notes · ctrl+t to create".into()]);
+    let Some(task) = app.current_task() else {
+        centered_text(f, inner, vec!["no open tasks · ctrl+t to create".into()]);
         return;
     };
-    let text = note.text.clone();
+    let text = task.text.clone();
     let preview = app.active_tab().is_some_and(|t| t.preview) || in_trash;
     let wrap = app.cfg.editor.wrap;
     let highlight = app.cfg.editor.highlight;

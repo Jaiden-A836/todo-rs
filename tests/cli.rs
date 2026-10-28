@@ -11,7 +11,7 @@ struct Vault {
 impl Vault {
     fn new() -> Self {
         let home = std::env::temp_dir().join(format!(
-            "notes-rs-cli-{}-{}",
+            "todo-rs-cli-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -30,7 +30,7 @@ impl Vault {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_notes-rs"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_todo-rs"));
         c.env("XDG_CONFIG_HOME", self.home.join(".config"))
             .env("XDG_STATE_HOME", self.home.join(".state"))
             .arg("--dir")
@@ -236,7 +236,7 @@ fn append_adds_lines_with_single_newlines() {
 }
 
 #[test]
-fn restore_brings_a_note_back() {
+fn restore_brings_a_task_back() {
     let v = Vault::new();
     v.write("sub/x.md", "# X\n");
     v.ok(&["trash", "x"]);

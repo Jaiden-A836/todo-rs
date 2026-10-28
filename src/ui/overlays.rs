@@ -10,15 +10,15 @@ pub(super) fn draw_confirm(
     hits: &mut Hits,
 ) {
     let question = match action {
-        ConfirmAction::Purge(_) => "delete this note permanently?".to_string(),
+        ConfirmAction::Purge(_) => "delete this task permanently?".to_string(),
         ConfirmAction::DeleteFolder(d) => format!(
-            "delete folder \"{}\" and move its notes to trash?",
+            "delete folder \"{}\" and move its tasks to trash?",
             d.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         ),
         ConfirmAction::RemoveRoot(i) => format!(
-            "remove \"{}\" from notes-rs? (files stay on disk)",
+            "remove \"{}\" from todo-rs? (files stay on disk)",
             app.store
                 .roots
                 .get(*i)
@@ -87,7 +87,7 @@ pub(super) fn draw_prompt(
         PromptKind::NewFolder(d) => format!(" new folder in {} ", app.store.folder_label(d)),
         PromptKind::RenameFolder(d) => format!(" rename {} ", name(d)),
         PromptKind::NewRoot(p) => format!(" new folder in {} ", config::contract_tilde(p)),
-        PromptKind::Template => " new note template (\\n for newline) ".to_string(),
+        PromptKind::Template => " new task template (\\n for newline) ".to_string(),
     };
     let rect = centered(area, 60, 3);
     f.render_widget(Clear, rect);
@@ -106,11 +106,11 @@ pub(super) fn draw_picker(
     f: &mut Frame,
     app: &mut App,
     area: Rect,
-    note: &std::path::Path,
+    task: &std::path::Path,
     hits: &mut Hits,
 ) {
     let title = app
-        .note_by_path(note)
+        .task_by_path(task)
         .map(|(n, _)| n.title.clone())
         .unwrap_or_default();
     let rect = centered(area, 60, 14);
@@ -166,7 +166,7 @@ pub(super) fn draw_picker(
     f.render_widget(Paragraph::new(lines), body);
 }
 
-/// Notes linking to `path`; enter opens the selected one.
+/// Tasks linking to `path`; enter opens the selected one.
 pub(super) fn draw_backlinks(
     f: &mut Frame,
     app: &App,
@@ -175,7 +175,7 @@ pub(super) fn draw_backlinks(
     hits: &mut Hits,
 ) {
     let title = app
-        .note_by_path(path)
+        .task_by_path(path)
         .map(|(n, _)| n.title.clone())
         .unwrap_or_else(|| {
             path.file_name()
@@ -200,8 +200,8 @@ pub(super) fn draw_backlinks(
     let offset = app.backlink_sel.saturating_sub(cap - 1);
     let mut lines = Vec::with_capacity(cap);
     for (i, p) in app.backlink_rows.iter().enumerate().skip(offset).take(cap) {
-        let note_title = app
-            .note_by_path(p)
+        let task_title = app
+            .task_by_path(p)
             .map(|(n, _)| n.title.clone())
             .unwrap_or_default();
         let folder = p
@@ -209,7 +209,7 @@ pub(super) fn draw_backlinks(
             .map(|d| app.store.folder_label(d))
             .unwrap_or_default();
         let w = inner.width as usize - 2;
-        let label = truncate(&note_title, w.saturating_sub(folder.chars().count() + 2));
+        let label = truncate(&task_title, w.saturating_sub(folder.chars().count() + 2));
         let (marker, style) = if i == app.backlink_sel {
             (" ▎", Style::new().fg(accent()).add_modifier(Modifier::BOLD))
         } else {
@@ -304,7 +304,7 @@ pub(super) fn draw_browser(f: &mut Frame, app: &mut App, area: Rect, hits: &mut 
     let rect = centered(area, 66, 20);
     f.render_widget(Clear, rect);
     let title = if app.browser.first_run {
-        " where are your notes? "
+        " where are your tasks? "
     } else {
         " add folder "
     };
@@ -418,7 +418,7 @@ pub(super) fn draw_browser(f: &mut Frame, app: &mut App, area: Rect, hits: &mut 
             DirRow::CreateDefault => {
                 let text = format!(
                     " create {}  (recommended)",
-                    config::contract_tilde(&config::default_notes_dir())
+                    config::contract_tilde(&config::default_tasks_dir())
                 );
                 Line::from(vec![
                     marker,

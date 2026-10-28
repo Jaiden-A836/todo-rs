@@ -73,13 +73,13 @@ impl App {
                     self.select_root_in_tree(&root);
                     let n = self
                         .store
-                        .notes
+                        .tasks
                         .iter()
                         .filter(|n| n.path.starts_with(&root))
                         .count();
                     self.set_status(
                         StatusKind::Info,
-                        format!("added {} · {n} notes", config::contract_tilde(&root)),
+                        format!("added {} · {n} tasks", config::contract_tilde(&root)),
                     );
                 }
                 if let (Some(page), Some(i)) = (

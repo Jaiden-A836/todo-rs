@@ -3,7 +3,7 @@
 use super::*;
 
 impl App {
-    /// `alt+enter`: open the link under the cursor; without one, show this note's backlinks.
+    /// `alt+enter`: open the link under the cursor; without one, show this task's backlinks.
     pub(super) fn follow_link_at_cursor(&mut self) {
         let Some(tab) = self.active_tab() else { return };
         let link = (!tab.preview)
@@ -22,9 +22,9 @@ impl App {
         }
     }
 
-    /// Overlay listing the notes that link to `path`.
+    /// Overlay listing the tasks that link to `path`.
     pub(super) fn open_backlinks(&mut self, path: PathBuf) {
-        let Some(idx) = self.store.notes.iter().position(|n| n.path == path) else {
+        let Some(idx) = self.store.tasks.iter().position(|n| n.path == path) else {
             self.set_status(StatusKind::Info, "no backlinks".into());
             return;
         };
@@ -32,7 +32,7 @@ impl App {
             .store
             .backlinks(idx)
             .into_iter()
-            .map(|i| self.store.notes[i].path.clone())
+            .map(|i| self.store.tasks[i].path.clone())
             .collect();
         if rows.is_empty() {
             self.set_status(StatusKind::Info, "no backlinks".into());
@@ -50,15 +50,15 @@ impl App {
             return;
         };
         self.overlay = Overlay::None;
-        self.show_note(p, true);
+        self.show_task(p, true);
         self.focus = Pane::Editor;
     }
 
-    /// Open the note a `[[target]]` resolves to; create `# target` in `from`'s folder when none does.
+    /// Open the task a `[[target]]` resolves to; create `# target` in `from`'s folder when none does.
     pub(super) fn open_link(&mut self, target: &str, from: &Path) {
         if let Some(i) = self.store.resolve_link(target) {
-            let path = self.store.notes[i].path.clone();
-            self.show_note(path, true);
+            let path = self.store.tasks[i].path.clone();
+            self.show_task(path, true);
             self.focus = Pane::Editor;
             return;
         }
@@ -67,9 +67,9 @@ impl App {
         let text = format!("# {title}\n");
         match self.store.create(dir, &text) {
             Ok(i) => {
-                let path = self.store.notes[i].path.clone();
+                let path = self.store.tasks[i].path.clone();
                 self.refresh();
-                self.show_note(path, true);
+                self.show_task(path, true);
                 let col = text.lines().next().map_or(0, |l| l.chars().count());
                 if let Some(t) = self.active_tab_mut() {
                     t.editor.cursor = Index2::new(0, col);
@@ -101,7 +101,7 @@ impl App {
         let mut n = rewritten.len();
         for path in &rewritten {
             if let Some(i) = self.tabs.iter().position(|t| &t.path == path)
-                && let Some(text) = self.note_by_path(path).map(|(n, _)| n.text.clone())
+                && let Some(text) = self.task_by_path(path).map(|(n, _)| n.text.clone())
             {
                 self.reload_tab(i, &text);
             }
@@ -109,7 +109,7 @@ impl App {
         let mode = self.cfg.editor.highlight;
         for tab in self.tabs.iter_mut().filter(|t| t.dirty && t.path != saved) {
             let before = tab.editor.lines.to_string();
-            let after = note::replace_links(&before, old, new);
+            let after = task::replace_links(&before, old, new);
             if after == before {
                 continue;
             }
@@ -117,7 +117,7 @@ impl App {
             n += 1;
         }
         if n > 0 {
-            self.set_status(StatusKind::Info, format!("updated links in {n} note(s)"));
+            self.set_status(StatusKind::Info, format!("updated links in {n} task(s)"));
         }
         self.refresh();
     }

@@ -1,4 +1,4 @@
-//! Completion popup in the editor: `#tag` paths and `[[note title` links.
+//! Completion popup in the editor: `#tag` paths and `[[task title` links.
 
 use super::*;
 
@@ -31,11 +31,11 @@ impl App {
             return None;
         }
         let body: String = before[hash + 1..].iter().collect();
-        if !body.chars().all(note::is_tag_char) {
+        if !body.chars().all(task::is_tag_char) {
             return None;
         }
         let lower = body.to_lowercase();
-        let mut candidates: Vec<String> = build_tag_tree(&self.store.notes, &HashSet::new())
+        let mut candidates: Vec<String> = build_tag_tree(&self.store.tasks, &HashSet::new())
             .rows
             .into_iter()
             .map(|r| r.path)
@@ -51,7 +51,7 @@ impl App {
         })
     }
 
-    /// `[[part` before the cursor → note titles containing `part` (prefix matches first).
+    /// `[[part` before the cursor → task titles containing `part` (prefix matches first).
     fn link_candidates(&self, before: &[char], own: &Path) -> Option<Popup> {
         let open = before.windows(2).rposition(|w| w == ['[', '['])?;
         let body = &before[open + 2..];
@@ -59,15 +59,15 @@ impl App {
             return None;
         }
         let body: String = body.iter().collect();
-        let key = note::link_key(&body);
+        let key = task::link_key(&body);
         let mut seen: HashSet<String> = HashSet::new();
         let mut candidates: Vec<(bool, String, String)> = self
             .store
-            .notes
+            .tasks
             .iter()
             .filter(|n| n.path != own && n.title != "Untitled")
             .filter_map(|n| {
-                let k = note::link_key(&n.title);
+                let k = task::link_key(&n.title);
                 (k.contains(&key) && seen.insert(k.clone()))
                     .then(|| (!k.starts_with(&key), k, n.title.clone()))
             })

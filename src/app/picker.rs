@@ -1,4 +1,4 @@
-//! Move-note folder picker overlay.
+//! Move-task folder picker overlay.
 
 use super::*;
 
@@ -10,7 +10,7 @@ impl App {
         let Some(&idx) = self.visible.get(self.list_sel) else {
             return;
         };
-        let path = self.store.notes[idx].path.clone();
+        let path = self.store.tasks[idx].path.clone();
         self.open_picker_for(path);
     }
 
@@ -22,10 +22,10 @@ impl App {
     }
 
     pub(super) fn refilter_picker(&mut self) {
-        let Overlay::Picker(note) = &self.overlay else {
+        let Overlay::Picker(task) = &self.overlay else {
             return;
         };
-        let parent = note.parent().map(Path::to_path_buf);
+        let parent = task.parent().map(Path::to_path_buf);
         let dirs: Vec<PathBuf> = self
             .store
             .roots
@@ -58,23 +58,23 @@ impl App {
             .min(self.picker_rows.len().saturating_sub(1));
     }
 
-    pub(super) fn submit_picker(&mut self, mut note: PathBuf) {
+    pub(super) fn submit_picker(&mut self, mut task: PathBuf) {
         let Some(dir) = self.picker_rows.get(self.picker_sel).cloned() else {
             return;
         };
         self.overlay = Overlay::None;
-        if let Some(i) = self.tabs.iter().position(|t| t.path == note) {
+        if let Some(i) = self.tabs.iter().position(|t| t.path == task) {
             self.save_tab(i);
             // Saving may have renamed the file after a title change.
-            note = self.tabs[i].path.clone();
+            task = self.tabs[i].path.clone();
         }
-        let Some(idx) = self.store.notes.iter().position(|n| n.path == note) else {
+        let Some(idx) = self.store.tasks.iter().position(|n| n.path == task) else {
             return;
         };
-        match self.store.move_note(idx, &dir) {
+        match self.store.move_task(idx, &dir) {
             Ok(()) => {
-                let new = self.store.notes[idx].path.clone();
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.path == note) {
+                let new = self.store.tasks[idx].path.clone();
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.path == task) {
                     t.path = new;
                 }
                 self.refresh();

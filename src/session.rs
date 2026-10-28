@@ -28,7 +28,7 @@ fn yes() -> bool {
 pub fn path() -> Option<PathBuf> {
     dirs::state_dir()
         .or_else(dirs::data_local_dir)
-        .map(|d| d.join("notes-rs").join("state.toml"))
+        .map(|d| d.join("todo-rs").join("state.toml"))
 }
 
 /// Missing or invalid state → `Default`.

@@ -19,7 +19,7 @@ pub enum DirRow {
     Dir(PathBuf),
     /// Create a subfolder here and add it.
     NewFolder,
-    /// First run only: create the default folder (`~/Documents/notes`).
+    /// First run only: create the default folder (`~/Documents/tasks`).
     CreateDefault,
 }
 
@@ -97,9 +97,9 @@ impl Browser {
     pub fn count_label(n: usize) -> String {
         match n {
             0 => String::new(),
-            COUNT_CAP.. => format!("{COUNT_CAP}+ notes"),
-            1 => "1 note".into(),
-            n => format!("{n} notes"),
+            COUNT_CAP.. => format!("{COUNT_CAP}+ tasks"),
+            1 => "1 task".into(),
+            n => format!("{n} tasks"),
         }
     }
 
@@ -189,7 +189,7 @@ impl Browser {
 }
 
 impl App {
-    /// First launch: ask where the notes live.
+    /// First launch: ask where the tasks live.
     pub(super) fn open_first_run(&mut self) {
         self.browser.first_run = true;
         self.open_browser();
@@ -252,7 +252,7 @@ impl App {
             DirRow::Up => self.browser_up(),
             DirRow::Dir(d) => self.browser_go(d),
             DirRow::CreateDefault => {
-                let dir = config::default_notes_dir();
+                let dir = config::default_tasks_dir();
                 self.overlay = Overlay::None;
                 self.add_root(&dir.display().to_string());
             }
@@ -350,7 +350,7 @@ impl App {
     fn close_browser(&mut self) {
         self.overlay = Overlay::None;
         if self.cfg.roots.is_empty() {
-            let dir = config::default_notes_dir();
+            let dir = config::default_tasks_dir();
             self.add_root(&dir.display().to_string());
         }
         self.browser.first_run = false;

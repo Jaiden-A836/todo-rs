@@ -34,7 +34,7 @@ impl App {
                     .iter()
                     .enumerate()
                     .map(|(i, r)| {
-                        let n = self.store.notes.iter().filter(|n| n.root == i).count();
+                        let n = self.store.tasks.iter().filter(|n| n.root == i).count();
                         let label = if self.cfg.roots_fixed {
                             format!("{}  (fixed by --dir)", config::contract_tilde(r))
                         } else {
@@ -44,9 +44,9 @@ impl App {
                             &label,
                             SettingId::Root(i),
                             SettingKind::Root(if n == 1 {
-                                "1 note".to_string()
+                                "1 task".to_string()
                             } else {
-                                format!("{n} notes")
+                                format!("{n} tasks")
                             }),
                         )
                     })
@@ -114,7 +114,7 @@ impl App {
                     SettingKind::Number(format!("{} ms", e.autosave_ms)),
                 ),
                 row(
-                    "new note template",
+                    "new task template",
                     SettingId::Template,
                     SettingKind::Text(format!("{:?}", e.template)),
                 ),
@@ -175,7 +175,7 @@ impl App {
                 }));
                 let scheme: &[(&str, &str)] = match self.keys {
                     EditorKeys::Emacs => &[
-                        ("find in note", "ctrl+s"),
+                        ("find in task", "ctrl+s"),
                         ("undo / redo", "ctrl+u / ctrl+r"),
                         ("word back / forward", "alt+b / alt+f"),
                     ],
@@ -213,10 +213,10 @@ impl App {
                         .unwrap_or_default(),
                 ),
                 info(
-                    "notes",
+                    "tasks",
                     format!(
                         "{} in {} folders · {} in trash",
-                        self.store.notes.len(),
+                        self.store.tasks.len(),
                         self.store.roots.len() + self.store.folders.len(),
                         self.store.trash.len()
                     ),

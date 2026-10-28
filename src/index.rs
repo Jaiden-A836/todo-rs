@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Matcher, Utf32Str};
 
-use crate::note::Note;
+use crate::task::Task;
 use crate::store::Store;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,13 +36,13 @@ pub fn dir_key(dir: &Path) -> String {
     format!("dir:{}", dir.display())
 }
 
-/// Every tag path plus all its prefixes; count = notes with the tag or any descendant.
+/// Every tag path plus all its prefixes; count = tasks with the tag or any descendant.
 /// `collapsed` holds `tag:{path}` keys.
-pub fn build_tag_tree(notes: &[Note], collapsed: &HashSet<String>) -> TagTree {
+pub fn build_tag_tree(tasks: &[Task], collapsed: &HashSet<String>) -> TagTree {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for note in notes {
+    for task in tasks {
         let mut seen: HashSet<&str> = HashSet::new();
-        for tag in &note.tags {
+        for tag in &task.tags {
             let ends = tag
                 .match_indices('/')
                 .map(|(i, _)| i)
@@ -109,7 +109,7 @@ pub fn build_folder_tree(store: &Store, collapsed: &HashSet<String>) -> Vec<Fold
             .filter(|f| f.parent() == Some(dir))
             .collect();
         let count = store
-            .notes
+            .tasks
             .iter()
             .filter(|n| n.path.starts_with(dir))
             .count();
@@ -149,18 +149,18 @@ pub enum Filter {
     Folder(PathBuf),
 }
 
-/// Indices into `notes` matching `filter` and `query`, best first.
-pub fn visible(notes: &[Note], filter: &Filter, query: &str, matcher: &mut Matcher) -> Vec<usize> {
-    let mut idx: Vec<usize> = (0..notes.len())
+/// Indices into `tasks` matching `filter` and `query`, best first.
+pub fn visible(tasks: &[Task], filter: &Filter, query: &str, matcher: &mut Matcher) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..tasks.len())
         .filter(|&i| match filter {
             Filter::All | Filter::Trash => true,
-            Filter::Tag(t) => notes[i].tags.iter().any(|tag| is_under(tag, t)),
-            Filter::Folder(d) => notes[i].path.starts_with(d),
+            Filter::Tag(t) => tasks[i].tags.iter().any(|tag| is_under(tag, t)),
+            Filter::Folder(d) => tasks[i].path.starts_with(d),
         })
         .collect();
     let query = query.trim();
     if query.is_empty() {
-        idx.sort_by(|&a, &b| notes[b].modified.cmp(&notes[a].modified));
+        idx.sort_by(|&a, &b| tasks[b].modified.cmp(&tasks[a].modified));
         return idx;
     }
     let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
@@ -168,7 +168,7 @@ pub fn visible(notes: &[Note], filter: &Filter, query: &str, matcher: &mut Match
     let mut scored: Vec<(u32, usize)> = idx
         .into_iter()
         .filter_map(|i| {
-            let hay = format!("{}\n{}", notes[i].title, notes[i].text);
+            let hay = format!("{}\n{}", tasks[i].title, tasks[i].text);
             pattern
                 .score(Utf32Str::new(&hay, &mut buf), matcher)
                 .map(|s| (s, i))
@@ -176,7 +176,7 @@ pub fn visible(notes: &[Note], filter: &Filter, query: &str, matcher: &mut Match
         .collect();
     scored.sort_by(|a, b| {
         b.0.cmp(&a.0)
-            .then_with(|| notes[b.1].modified.cmp(&notes[a.1].modified))
+            .then_with(|| tasks[b.1].modified.cmp(&tasks[a.1].modified))
     });
     scored.into_iter().map(|(_, i)| i).collect()
 }
@@ -187,23 +187,23 @@ mod tests {
     use crate::store::Root;
     use std::time::SystemTime;
 
-    fn note(text: &str) -> Note {
-        note_at("/x.md", text)
+    fn task(text: &str) -> Task {
+        task_at("/x.md", text)
     }
 
-    fn note_at(path: &str, text: &str) -> Note {
+    fn task_at(path: &str, text: &str) -> Task {
         let t = SystemTime::UNIX_EPOCH;
-        Note::from_text(0, path.into(), text.into(), t, t)
+        Task::from_text(0, path.into(), text.into(), t, t)
     }
 
     #[test]
     fn tree_has_prefixes_and_counts_descendants() {
-        let notes = vec![
-            note("#work/project"),
-            note("#work"),
-            note("#work/meeting/x"),
+        let tasks = vec![
+            task("#work/project"),
+            task("#work"),
+            task("#work/meeting/x"),
         ];
-        let tree = build_tag_tree(&notes, &HashSet::new());
+        let tree = build_tag_tree(&tasks, &HashSet::new());
         let paths: Vec<_> = tree
             .rows
             .iter()
@@ -222,24 +222,24 @@ mod tests {
 
     #[test]
     fn collapsed_hides_descendants() {
-        let notes = vec![note("#a/b/c #d")];
+        let tasks = vec![task("#a/b/c #d")];
         let collapsed: HashSet<String> = [tag_key("a")].into();
-        let tree = build_tag_tree(&notes, &collapsed);
+        let tree = build_tag_tree(&tasks, &collapsed);
         let paths: Vec<_> = tree.rows.iter().map(|r| r.path.as_str()).collect();
         assert_eq!(paths, vec!["a", "d"]);
     }
 
     #[test]
     fn tag_filter_matches_descendants_not_siblings() {
-        let notes = vec![note("#work/project"), note("#workshop"), note("#home")];
+        let tasks = vec![task("#work/project"), task("#workshop"), task("#home")];
         let mut m = Matcher::new(nucleo_matcher::Config::DEFAULT);
         assert_eq!(
-            visible(&notes, &Filter::Tag("work".into()), "", &mut m),
+            visible(&tasks, &Filter::Tag("work".into()), "", &mut m),
             vec![0]
         );
-        assert_eq!(visible(&notes, &Filter::All, "home", &mut m), vec![2]);
+        assert_eq!(visible(&tasks, &Filter::All, "home", &mut m), vec![2]);
         assert_eq!(
-            visible(&notes, &Filter::All, "zzz", &mut m),
+            visible(&tasks, &Filter::All, "zzz", &mut m),
             Vec::<usize>::new()
         );
     }
@@ -257,10 +257,10 @@ mod tests {
                     name: "b".into(),
                 },
             ],
-            notes: vec![
-                note_at("/r/a/work/p.md", "# P"),
-                note_at("/r/a/workshop/q.md", "# Q"),
-                note_at("/r/b/z.md", "# Z"),
+            tasks: vec![
+                task_at("/r/a/work/p.md", "# P"),
+                task_at("/r/a/workshop/q.md", "# Q"),
+                task_at("/r/b/z.md", "# Z"),
             ],
             trash: vec![],
             folders: vec![
@@ -292,7 +292,7 @@ mod tests {
         let mut m = Matcher::new(nucleo_matcher::Config::DEFAULT);
         assert_eq!(
             visible(
-                &store.notes,
+                &store.tasks,
                 &Filter::Folder("/r/a/work".into()),
                 "",
                 &mut m
@@ -300,7 +300,7 @@ mod tests {
             vec![0]
         );
         assert_eq!(
-            visible(&store.notes, &Filter::Folder("/r/a".into()), "", &mut m),
+            visible(&store.tasks, &Filter::Folder("/r/a".into()), "", &mut m),
             vec![0, 1]
         );
     }

@@ -30,9 +30,9 @@ pub(super) fn config(dir: &Path) -> Config {
     }
 }
 
-pub(super) fn fixture(notes: &[(&str, &str)]) -> Fixture {
+pub(super) fn fixture(tasks: &[(&str, &str)]) -> Fixture {
     let dir = std::env::temp_dir().join(format!(
-        "notes-rs-app-{}-{}",
+        "todo-rs-app-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -40,7 +40,7 @@ pub(super) fn fixture(notes: &[(&str, &str)]) -> Fixture {
             .as_nanos()
     ));
     fs::create_dir_all(&dir).unwrap();
-    for (name, text) in notes {
+    for (name, text) in tasks {
         fs::write(dir.join(name), text).unwrap();
     }
     let store = Store::load(std::slice::from_ref(&dir)).unwrap();
@@ -64,21 +64,21 @@ pub(super) fn type_str(app: &mut App, s: &str) {
     }
 }
 
-fn note_path(app: &App, name: &str) -> PathBuf {
+fn task_path(app: &App, name: &str) -> PathBuf {
     app.store
-        .notes
+        .tasks
         .iter()
         .map(|n| n.path.clone())
         .find(|p| p.file_name().is_some_and(|f| f == name))
-        .unwrap_or_else(|| panic!("no note {name}"))
+        .unwrap_or_else(|| panic!("no task {name}"))
 }
 
-/// Visible-list index of the note called `name`.
+/// Visible-list index of the task called `name`.
 fn list_index(app: &App, name: &str) -> usize {
-    let p = note_path(app, name);
+    let p = task_path(app, name);
     app.visible
         .iter()
-        .position(|&i| app.store.notes[i].path == p)
+        .position(|&i| app.store.tasks[i].path == p)
         .unwrap()
 }
 
@@ -112,14 +112,14 @@ fn enter_pins_the_preview_tab() {
 }
 
 #[test]
-fn selecting_another_note_replaces_the_preview_tab() {
+fn selecting_another_task_replaces_the_preview_tab() {
     let mut f = fixture(&[("a.md", "# A\n"), ("b.md", "# B\n")]);
     let app = &mut f.app;
     app.focus = Pane::List;
     app.select_list(0);
     app.select_list(1);
     assert_eq!(app.tabs.len(), 1);
-    assert_eq!(app.tabs[0].path, app.store.notes[app.visible[1]].path);
+    assert_eq!(app.tabs[0].path, app.store.tasks[app.visible[1]].path);
 }
 
 #[test]
@@ -144,14 +144,14 @@ fn trash_after_title_change_uses_the_renamed_path() {
     type_str(app, "Groceries");
     app.focus = Pane::List;
     app.on_key(key(KeyCode::Char('d')));
-    assert!(app.store.notes.is_empty());
+    assert!(app.store.tasks.is_empty());
     assert_eq!(app.store.trash.len(), 1);
     assert!(f.dir.join(".Trash/groceries.md").exists());
     assert!(app.tabs.is_empty());
 }
 
 #[test]
-fn close_tab_keeps_the_active_note() {
+fn close_tab_keeps_the_active_task() {
     let mut f = fixture(&[("a.md", "# A\n"), ("b.md", "# B\n"), ("c.md", "# C\n")]);
     let app = &mut f.app;
     app.focus = Pane::List;
@@ -170,7 +170,7 @@ fn close_tab_keeps_the_active_note() {
 #[test]
 fn session_roundtrip_keeps_tab_order_and_pinning() {
     let mut f = fixture(&[("a.md", "# A\n"), ("b.md", "# B\n")]);
-    let (a, b) = (note_path(&f.app, "a.md"), note_path(&f.app, "b.md"));
+    let (a, b) = (task_path(&f.app, "a.md"), task_path(&f.app, "b.md"));
     let app = &mut f.app;
     app.push_tab(a.clone(), false);
     app.push_tab(b.clone(), true);
@@ -217,12 +217,12 @@ fn alt_x_toggles_the_checkbox() {
 }
 
 #[test]
-fn ctrl_t_from_editor_creates_a_note_in_the_current_folder() {
+fn ctrl_t_from_editor_creates_a_task_in_the_current_folder() {
     let mut f = fixture(&[("a.md", "# A\n")]);
     let app = &mut f.app;
     open_pinned(app, "a.md");
     app.on_key(ctrl('t'));
-    assert_eq!(app.store.notes.len(), 2);
+    assert_eq!(app.store.tasks.len(), 2);
     let tab = &app.tabs[app.active];
     assert_eq!(tab.editor.lines.to_string(), Editor::default().template);
     assert!(tab.pinned);
@@ -302,7 +302,7 @@ fn link_popup_completes_titles() {
 #[test]
 fn alt_enter_follows_a_link_and_creates_a_missing_one() {
     let mut f = fixture(&[("a.md", "# A\n\n[[B]]\n"), ("b.md", "# B\n")]);
-    let b = note_path(&f.app, "b.md");
+    let b = task_path(&f.app, "b.md");
     let app = &mut f.app;
     open_pinned(app, "a.md");
     app.tabs[0].editor.cursor = Index2::new(2, 2);
@@ -315,7 +315,7 @@ fn alt_enter_follows_a_link_and_creates_a_missing_one() {
     app.tabs[0].editor.cursor = Index2::new(2, 3);
     app.on_key(alt(KeyCode::Enter));
     let zed = f.dir.join("zed.md");
-    assert_eq!(app.store.notes.len(), 2);
+    assert_eq!(app.store.tasks.len(), 2);
     assert_eq!(fs::read_to_string(&zed).unwrap(), "# Zed\n");
     assert_eq!(app.tabs[app.active].path, zed);
     assert_eq!(app.tabs[app.active].editor.cursor, Index2::new(0, 5));
@@ -323,13 +323,13 @@ fn alt_enter_follows_a_link_and_creates_a_missing_one() {
 }
 
 #[test]
-fn title_change_rewrites_links_in_other_notes() {
+fn title_change_rewrites_links_in_other_tasks() {
     let mut f = fixture(&[
         ("b.md", "# B\n"),
         ("a.md", "# A\n\n[[B]]\n"),
         ("c.md", "# C\n\n[[b]]\n"),
     ]);
-    let (a, c) = (note_path(&f.app, "a.md"), note_path(&f.app, "c.md"));
+    let (a, c) = (task_path(&f.app, "a.md"), task_path(&f.app, "c.md"));
     let app = &mut f.app;
     open_pinned(app, "c.md");
     app.tabs[app.active].editor.cursor = Index2::new(0, 3);
@@ -356,9 +356,9 @@ fn title_change_rewrites_links_in_other_notes() {
 }
 
 #[test]
-fn backlinks_overlay_opens_the_source_note() {
+fn backlinks_overlay_opens_the_source_task() {
     let mut f = fixture(&[("a.md", "# A\n\n[[B]]\n"), ("b.md", "# B\n")]);
-    let (a, b) = (note_path(&f.app, "a.md"), note_path(&f.app, "b.md"));
+    let (a, b) = (task_path(&f.app, "a.md"), task_path(&f.app, "b.md"));
     let app = &mut f.app;
     open_pinned(app, "b.md");
     app.tabs[app.active].editor.cursor = Index2::new(0, 1);

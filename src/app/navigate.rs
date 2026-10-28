@@ -50,8 +50,8 @@ impl App {
         }
         let i = i.min(self.visible.len() - 1);
         self.list_sel = i;
-        let path = self.active_notes()[self.visible[i]].path.clone();
-        self.show_note(path, false);
+        let path = self.active_tasks()[self.visible[i]].path.clone();
+        self.show_task(path, false);
     }
 
     pub(super) fn move_list(&mut self, delta: isize) {
@@ -195,11 +195,11 @@ impl App {
         }
     }
 
-    /// Filter by `tag` (if any note carries it) and show it in the tree.
+    /// Filter by `tag` (if any task carries it) and show it in the tree.
     pub(super) fn filter_by_tag(&mut self, tag: &str) {
         let exists = self
             .store
-            .notes
+            .tasks
             .iter()
             .any(|n| n.tags.iter().any(|t| index::is_under(t, tag)));
         if !exists {

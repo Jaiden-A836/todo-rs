@@ -7,7 +7,7 @@ use edtui::{EditorState, Highlight, Index2, Lines};
 use ratatui::style::{Modifier, Style};
 
 use crate::config;
-use crate::note::is_tag_char;
+use crate::task::is_tag_char;
 use crate::ui::theme::{accent, accent2, code, muted, surface_raised, tag};
 
 /// Styles for one highlight mode; `highlights` never builds a `Style` itself.
@@ -134,7 +134,7 @@ pub fn tag_at(line: &[char], col: usize) -> Option<String> {
 }
 
 /// `[[target]]` opening at `i`: the closing `]]` index `j` and the trimmed inner range
-/// `(start, end_inclusive)`; same acceptance rule as `note::links_of`.
+/// `(start, end_inclusive)`; same acceptance rule as `task::links_of`.
 fn wikilink(line: &[char], i: usize) -> Option<(usize, usize, usize)> {
     if line.get(i) != Some(&'[') || line.get(i + 1) != Some(&'[') {
         return None;

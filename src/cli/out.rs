@@ -8,7 +8,7 @@ use anyhow::Result;
 use crate::store::Store;
 
 #[derive(serde::Serialize)]
-pub(super) struct NoteOut {
+pub(super) struct TaskOut {
     id: String,
     path: PathBuf,
     title: String,
@@ -19,7 +19,7 @@ pub(super) struct NoteOut {
     created: String,
     modified: String,
     preview: String,
-    /// Full text; only for single-note commands.
+    /// Full text; only for single-task commands.
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
 }
@@ -28,10 +28,10 @@ fn rfc3339(t: SystemTime) -> String {
     chrono::DateTime::<chrono::Local>::from(t).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn note_out(store: &Store, i: usize, with_text: bool, backlinks: &[usize]) -> NoteOut {
-    let n = &store.notes[i];
-    NoteOut {
-        id: store.note_id(n),
+fn task_out(store: &Store, i: usize, with_text: bool, backlinks: &[usize]) -> TaskOut {
+    let n = &store.tasks[i];
+    TaskOut {
+        id: store.task_id(n),
         path: n.path.clone(),
         title: n.title.clone(),
         folder: n
@@ -43,7 +43,7 @@ fn note_out(store: &Store, i: usize, with_text: bool, backlinks: &[usize]) -> No
         links: n.links.clone(),
         backlinks: backlinks
             .iter()
-            .map(|&j| store.note_id(&store.notes[j]))
+            .map(|&j| store.task_id(&store.tasks[j]))
             .collect(),
         created: rfc3339(n.created),
         modified: rfc3339(n.modified),
@@ -57,7 +57,7 @@ pub(super) fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {
     Ok(())
 }
 
-/// One note after a single-note command: the full `NoteOut` (with text) under `--json`,
+/// One task after a single-task command: the full `TaskOut` (with text) under `--json`,
 /// else `plain(id)` on one line.
 pub(super) fn emit(
     store: &Store,
@@ -66,9 +66,9 @@ pub(super) fn emit(
     plain: impl FnOnce(&str) -> String,
 ) -> Result<()> {
     if json {
-        return print_json(&note_out(store, i, true, &store.backlinks(i)));
+        return print_json(&task_out(store, i, true, &store.backlinks(i)));
     }
-    println!("{}", plain(&store.note_id(&store.notes[i])));
+    println!("{}", plain(&store.task_id(&store.tasks[i])));
     Ok(())
 }
 
@@ -76,16 +76,16 @@ pub(super) fn emit(
 pub(super) fn print_list(store: &Store, idx: &[usize], json: bool) -> Result<()> {
     if json {
         let all = store.backlinks_all();
-        let out: Vec<NoteOut> = idx
+        let out: Vec<TaskOut> = idx
             .iter()
-            .map(|&i| note_out(store, i, false, &all[i]))
+            .map(|&i| task_out(store, i, false, &all[i]))
             .collect();
         return print_json(&out);
     }
     for &i in idx {
-        let n = &store.notes[i];
+        let n = &store.tasks[i];
         let tags: Vec<String> = n.tags.iter().map(|t| format!("#{t}")).collect();
-        println!("{}\t{}\t{}", store.note_id(n), n.title, tags.join(" "));
+        println!("{}\t{}\t{}", store.task_id(n), n.title, tags.join(" "));
     }
     Ok(())
 }

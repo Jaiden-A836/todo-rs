@@ -24,7 +24,7 @@ use crate::config::{self, Config, Dates, EditorKeys, TabNumbers};
 use crate::index::{
     self, Filter, FolderRow, TagRow, build_folder_tree, build_tag_tree, dir_key, tag_key,
 };
-use crate::note::{self, Note};
+use crate::task::{self, Task};
 use crate::session::{self, Session};
 use crate::store::{Reload, SaveOutcome, Store};
 use crate::ui::{self, Hits};
@@ -43,7 +43,7 @@ mod markdown;
 mod menu;
 mod mouse;
 mod navigate;
-mod notes;
+mod tasks;
 mod persist;
 mod picker;
 mod popup;
@@ -101,7 +101,7 @@ pub enum PromptKind {
     RenameFolder(PathBuf),
     /// Create `parent/<name>` from the folder browser and add it as a root.
     NewRoot(PathBuf),
-    /// New-note template (settings page).
+    /// New-task template (settings page).
     Template,
 }
 
@@ -113,9 +113,9 @@ pub enum Overlay {
     None,
     Confirm(ConfirmAction),
     Prompt(PromptKind),
-    /// Move-note picker for the note at this path.
+    /// Move-task picker for the task at this path.
     Picker(PathBuf),
-    /// Notes linking to this path.
+    /// Tasks linking to this path.
     Backlinks(PathBuf),
     Menu(Menu),
     /// Folder browser (add root).
@@ -219,7 +219,7 @@ pub struct App {
     pub browser: browser::Browser,
     /// Folder given on the command line: applied as the filter after the session restore.
     pub start_filter: Option<PathBuf>,
-    /// `(trash path, original path, when)` of the last trashed note, for `u`.
+    /// `(trash path, original path, when)` of the last trashed task, for `u`.
     last_trash: Option<(PathBuf, PathBuf, Instant)>,
     pub focus: Pane,
     /// Navigator column shown (`Ctrl+b` / ▤ toggles).
@@ -398,7 +398,7 @@ impl App {
     }
 
     /// Tabs still dirty after the final save (disk full, permissions…): write their text
-    /// under the state directory and report it, so quitting never loses a note.
+    /// under the state directory and report it, so quitting never loses a task.
     fn rescue_unsaved(&self) -> Result<()> {
         let dirty: Vec<&Tab> = self.tabs.iter().filter(|t| t.dirty).collect();
         if dirty.is_empty() {
@@ -415,14 +415,14 @@ impl App {
                 .path
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .unwrap_or("note");
+                .unwrap_or("task");
             let p = dir.join(format!("{stem}-{stamp}.md"));
             std::fs::write(&p, t.editor.lines.to_string())?;
             saved.push(p);
         }
         let list: Vec<String> = saved.iter().map(|p| p.display().to_string()).collect();
         anyhow::bail!(
-            "{} note(s) could not be saved; text kept in:\n  {}",
+            "{} task(s) could not be saved; text kept in:\n  {}",
             list.len(),
             list.join("\n  ")
         )
@@ -467,11 +467,11 @@ impl App {
         self.cursor_shape = want;
     }
 
-    pub fn active_notes(&self) -> &[Note] {
+    pub fn active_tasks(&self) -> &[Task] {
         if self.filter == Filter::Trash {
             &self.store.trash
         } else {
-            &self.store.notes
+            &self.store.tasks
         }
     }
 
@@ -483,10 +483,10 @@ impl App {
         self.tabs.get_mut(self.active)
     }
 
-    /// `(note, in_trash)` for a path known to the store.
-    pub fn note_by_path(&self, path: &Path) -> Option<(&Note, bool)> {
+    /// `(task, in_trash)` for a path known to the store.
+    pub fn task_by_path(&self, path: &Path) -> Option<(&Task, bool)> {
         self.store
-            .notes
+            .tasks
             .iter()
             .find(|n| n.path == path)
             .map(|n| (n, false))
@@ -499,21 +499,21 @@ impl App {
             })
     }
 
-    pub fn tab_note(&self, i: usize) -> Option<&Note> {
+    pub fn tab_task(&self, i: usize) -> Option<&Task> {
         self.tabs
             .get(i)
-            .and_then(|t| self.note_by_path(&t.path))
+            .and_then(|t| self.task_by_path(&t.path))
             .map(|(n, _)| n)
     }
 
-    pub fn current_note(&self) -> Option<&Note> {
-        self.tab_note(self.active)
+    pub fn current_task(&self) -> Option<&Task> {
+        self.tab_task(self.active)
     }
 
     pub fn tab_in_trash(&self, i: usize) -> bool {
         self.tabs
             .get(i)
-            .and_then(|t| self.note_by_path(&t.path))
+            .and_then(|t| self.task_by_path(&t.path))
             .is_some_and(|(_, t)| t)
     }
 
@@ -528,7 +528,7 @@ impl App {
     /// Human label of the current filter for the status bar.
     pub fn filter_label(&self) -> String {
         match &self.filter {
-            Filter::All => "All notes".to_string(),
+            Filter::All => "All tasks".to_string(),
             Filter::Trash => "trash".to_string(),
             Filter::Tag(t) => format!("#{t}"),
             Filter::Folder(d) => self.store.folder_label(d),
@@ -571,7 +571,7 @@ impl App {
             Filter::Tag(t) => {
                 let exists = self
                     .store
-                    .notes
+                    .tasks
                     .iter()
                     .any(|n| n.tags.iter().any(|tag| index::is_under(tag, t)));
                 if !exists {
@@ -594,7 +594,7 @@ impl App {
         if !self.store.trash.is_empty() || self.filter == Filter::Trash {
             rows.push(TreeRow::Trash);
         }
-        let tags = build_tag_tree(&self.store.notes, &self.collapsed);
+        let tags = build_tag_tree(&self.store.tasks, &self.collapsed);
         if !tags.rows.is_empty() {
             rows.push(TreeRow::Header(""));
             rows.push(TreeRow::Header("tags"));
@@ -609,34 +609,34 @@ impl App {
         self.tree_rows = rows;
 
         let query = self.query_text();
-        let notes = if self.filter == Filter::Trash {
+        let tasks = if self.filter == Filter::Trash {
             &self.store.trash
         } else {
-            &self.store.notes
+            &self.store.tasks
         };
-        let mut visible = index::visible(notes, &self.filter, &query, &mut self.matcher);
+        let mut visible = index::visible(tasks, &self.filter, &query, &mut self.matcher);
         if query.trim().is_empty() {
             match self.sort {
                 SortMode::Modified => {}
                 SortMode::Title => visible.sort_by(|&a, &b| {
-                    notes[a]
+                    tasks[a]
                         .title
                         .to_lowercase()
-                        .cmp(&notes[b].title.to_lowercase())
-                        .then_with(|| notes[b].modified.cmp(&notes[a].modified))
+                        .cmp(&tasks[b].title.to_lowercase())
+                        .then_with(|| tasks[b].modified.cmp(&tasks[a].modified))
                 }),
                 SortMode::Created => visible.sort_by(|&a, &b| {
-                    notes[b]
+                    tasks[b]
                         .created
-                        .cmp(&notes[a].created)
-                        .then_with(|| notes[b].modified.cmp(&notes[a].modified))
+                        .cmp(&tasks[a].created)
+                        .then_with(|| tasks[b].modified.cmp(&tasks[a].modified))
                 }),
             }
         }
         self.visible = visible;
         let cur = self
             .active_tab()
-            .and_then(|t| self.active_notes().iter().position(|n| n.path == t.path));
+            .and_then(|t| self.active_tasks().iter().position(|n| n.path == t.path));
         self.list_sel = cur
             .and_then(|c| self.visible.iter().position(|&i| i == c))
             .unwrap_or(self.list_sel)

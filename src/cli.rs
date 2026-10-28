@@ -7,7 +7,7 @@ mod out;
 use anyhow::{Result, bail};
 
 use crate::config::Config;
-use crate::note::link_key;
+use crate::task::link_key;
 use crate::store::Store;
 
 use edit::{appended, new_text, read_stdin, save};
@@ -16,37 +16,37 @@ use out::{emit, print_json, print_list};
 
 #[derive(clap::Subcommand)]
 pub enum Cmd {
-    /// List notes (newest first)
+    /// List tasks (newest first)
     Ls {
-        /// Only notes with this tag (or a nested one)
+        /// Only tasks with this tag (or a nested one)
         #[arg(long)]
         tag: Option<String>,
-        /// Only notes under this folder (path or `root/sub` label)
+        /// Only tasks under this folder (path or `root/sub` label)
         #[arg(long)]
         folder: Option<String>,
-        /// At most this many notes
+        /// At most this many tasks
         #[arg(long)]
         limit: Option<usize>,
     },
     /// Fuzzy-search titles and bodies (best match first)
     Search {
         query: String,
-        /// Only notes with this tag (or a nested one)
+        /// Only tasks with this tag (or a nested one)
         #[arg(long)]
         tag: Option<String>,
-        /// Only notes under this folder (path or `root/sub` label)
+        /// Only tasks under this folder (path or `root/sub` label)
         #[arg(long)]
         folder: Option<String>,
-        /// At most this many notes
+        /// At most this many tasks
         #[arg(long)]
         limit: Option<usize>,
     },
-    /// Print a note's text
+    /// Print a task's text
     Cat {
-        /// Note id (`root/sub/stem`), path, or unique file stem
-        note: String,
+        /// Task id (`root/sub/stem`), path, or unique file stem
+        task: String,
     },
-    /// Create a note; body from --stdin is appended below the title
+    /// Create a task; body from --stdin is appended below the title
     New {
         title: Option<String>,
         /// Folder to create in (path or `root/sub` label); default: first root
@@ -58,22 +58,22 @@ pub enum Cmd {
         /// Read the body from standard input
         #[arg(long)]
         stdin: bool,
-        /// Create even if a note with this title exists
+        /// Create even if a task with this title exists
         #[arg(long)]
         duplicate: bool,
     },
-    /// Replace a note's text with standard input; a changed title renames the file and updates [[links]]
+    /// Replace a task's text with standard input; a changed title renames the file and updates [[links]]
     Write {
-        /// Note id (`root/sub/stem`), path, or unique file stem
-        note: String,
+        /// Task id (`root/sub/stem`), path, or unique file stem
+        task: String,
         /// Read the new text from standard input (required; makes the intent explicit)
         #[arg(long, required = true)]
         stdin: bool,
     },
-    /// Append text to the end of a note
+    /// Append text to the end of a task
     Append {
-        /// Note id (`root/sub/stem`), path, or unique file stem
-        note: String,
+        /// Task id (`root/sub/stem`), path, or unique file stem
+        task: String,
         /// Text to append (alternative to --stdin)
         #[arg(conflicts_with = "stdin", allow_hyphen_values = true)]
         text: Option<String>,
@@ -81,21 +81,21 @@ pub enum Cmd {
         #[arg(long)]
         stdin: bool,
     },
-    /// Move a note to the root's .Trash
+    /// Move a task to the root's .Trash
     Trash {
-        /// Note id (`root/sub/stem`), path, or unique file stem
-        note: String,
+        /// Task id (`root/sub/stem`), path, or unique file stem
+        task: String,
     },
-    /// Move a note back from .Trash to its folder
+    /// Move a task back from .Trash to its folder
     Restore {
-        /// Trashed note id (`root/sub/stem`, with or without `.Trash/`), path, or unique stem
-        note: String,
+        /// Trashed task id (`root/sub/stem`, with or without `.Trash/`), path, or unique stem
+        task: String,
     },
 }
 
 pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
     if cfg.roots.is_empty() {
-        bail!("no notes folder configured: run `notes-rs` once or pass --dir");
+        bail!("no tasks folder configured: run `todo-rs` once or pass --dir");
     }
     let mut store = Store::load(&cfg.roots)?;
     match cmd {
@@ -112,12 +112,12 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
             let idx = list(&store, &query, tag.as_deref(), folder.as_deref(), limit)?;
             print_list(&store, &idx, json)
         }
-        Cmd::Cat { note } => {
-            let i = find(&store, &note)?;
+        Cmd::Cat { task } => {
+            let i = find(&store, &task)?;
             if json {
                 emit(&store, i, true, |_| String::new())
             } else {
-                print!("{}", store.notes[i].text);
+                print!("{}", store.tasks[i].text);
                 Ok(())
             }
         }
@@ -137,11 +137,11 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
             if !duplicate
                 && let Some(t) = &title
                 && let Some(j) = store.resolve_link(t)
-                && link_key(&store.notes[j].title) == link_key(t)
+                && link_key(&store.tasks[j].title) == link_key(t)
             {
                 bail!(
                     "\"{t}\" already exists: {} (use --duplicate to create anyway)",
-                    store.note_id(&store.notes[j])
+                    store.task_id(&store.tasks[j])
                 );
             }
             let dir = match folder {
@@ -153,29 +153,29 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
             let i = store.create(&dir, &text)?;
             emit(&store, i, json, |id| id.to_string())
         }
-        Cmd::Write { note, stdin: _ } => {
-            let i = find(&store, &note)?;
+        Cmd::Write { task, stdin: _ } => {
+            let i = find(&store, &task)?;
             let text = read_stdin()?;
             if text.trim().is_empty() {
-                bail!("empty text; use `trash` to remove a note");
+                bail!("empty text; use `trash` to remove a task");
             }
             save(&mut store, i, &text)?;
             emit(&store, i, json, |id| format!("wrote {id}"))
         }
-        Cmd::Append { note, text, stdin } => {
-            let i = find(&store, &note)?;
+        Cmd::Append { task, text, stdin } => {
+            let i = find(&store, &task)?;
             let body = match text {
                 Some(t) => t,
                 None if stdin => read_stdin()?,
                 None => bail!("give text or --stdin"),
             };
-            let text = appended(&store.notes[i].text, &body);
+            let text = appended(&store.tasks[i].text, &body);
             save(&mut store, i, &text)?;
             emit(&store, i, json, |id| format!("appended to {id}"))
         }
-        Cmd::Trash { note } => {
-            let i = find(&store, &note)?;
-            let id = store.note_id(&store.notes[i]);
+        Cmd::Trash { task } => {
+            let i = find(&store, &task)?;
+            let id = store.task_id(&store.tasks[i]);
             store.trash(i)?;
             if json {
                 print_json(&serde_json::json!({ "id": id, "trash_path": store.trash[0].path }))
@@ -184,8 +184,8 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
                 Ok(())
             }
         }
-        Cmd::Restore { note } => {
-            let t = find_trashed(&store, &note)?;
+        Cmd::Restore { task } => {
+            let t = find_trashed(&store, &task)?;
             store.restore(t)?;
             emit(&store, 0, json, |id| format!("restored {id}"))
         }

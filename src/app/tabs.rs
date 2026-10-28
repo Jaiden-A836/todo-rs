@@ -4,17 +4,17 @@ use super::*;
 
 impl App {
     /// Open `path` in a tab: existing tab → activate; else reuse the preview tab or push.
-    pub(super) fn show_note(&mut self, path: PathBuf, pin: bool) {
+    pub(super) fn show_task(&mut self, path: PathBuf, pin: bool) {
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
             self.active = i;
             if pin {
                 self.tabs[i].pinned = true;
             }
         } else {
-            let Some((note, in_trash)) = self.note_by_path(&path) else {
+            let Some((task, in_trash)) = self.task_by_path(&path) else {
                 return;
             };
-            let text = note.text.clone();
+            let text = task.text.clone();
             let tab = Tab {
                 path,
                 editor: self.new_editor(&text),
@@ -41,10 +41,10 @@ impl App {
 
     /// Append a tab for `path` as-is (session restore): no preview replacement, no persist.
     pub(super) fn push_tab(&mut self, path: PathBuf, pinned: bool) -> bool {
-        let Some((note, in_trash)) = self.note_by_path(&path) else {
+        let Some((task, in_trash)) = self.task_by_path(&path) else {
             return false;
         };
-        let text = note.text.clone();
+        let text = task.text.clone();
         let editor = self.new_editor(&text);
         self.tabs.push(Tab {
             path,
@@ -110,8 +110,8 @@ impl App {
         }
         let path = tab.path.clone();
         let text = tab.editor.lines.to_string();
-        let Some(idx) = self.store.notes.iter().position(|n| n.path == path) else {
-            // The note vanished from the store (folder moved/removed externally) while the
+        let Some(idx) = self.store.tasks.iter().position(|n| n.path == path) else {
+            // The task vanished from the store (folder moved/removed externally) while the
             // tab held edits: write them back rather than dropping them.
             match self.store.create_at(&path, &text) {
                 Ok(_) => {
@@ -129,19 +129,19 @@ impl App {
             }
             return;
         };
-        if text == self.store.notes[idx].text {
+        if text == self.store.tasks[idx].text {
             self.tabs[i].dirty = false;
             return;
         }
-        let old_title = self.store.notes[idx].title.clone();
+        let old_title = self.store.tasks[idx].title.clone();
         match self.store.save(idx, &text) {
             Ok(SaveOutcome::Saved) => {
                 self.tabs[i].dirty = false;
-                self.tabs[i].path = self.store.notes[idx].path.clone();
+                self.tabs[i].path = self.store.tasks[idx].path.clone();
                 self.refresh();
-                let new_title = self.store.notes[idx].title.clone();
+                let new_title = self.store.tasks[idx].title.clone();
                 if old_title != "Untitled"
-                    && note::link_key(&old_title) != note::link_key(&new_title)
+                    && task::link_key(&old_title) != task::link_key(&new_title)
                 {
                     let p = self.tabs[i].path.clone();
                     self.relink(&old_title, &new_title, &p);
@@ -154,7 +154,7 @@ impl App {
                     format!("conflict — saved as {}", file_name(&p)),
                 );
                 let external = self
-                    .note_by_path(&path)
+                    .task_by_path(&path)
                     .map(|(n, _)| n.text.clone())
                     .unwrap_or_default();
                 self.tabs[i].editor = self.new_editor(&external);
@@ -180,7 +180,7 @@ impl App {
         };
         if !self.tabs[i].dirty {
             let text = self.tabs[i].editor.lines.to_string();
-            let unchanged = self.tab_note(i).is_some_and(|n| n.text == text);
+            let unchanged = self.tab_task(i).is_some_and(|n| n.text == text);
             if unchanged {
                 return;
             }

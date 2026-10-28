@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 
-use crate::note::{self, Note, link_key, slug_of, title_of};
+use crate::task::{self, Task, link_key, slug_of, title_of};
 
 pub const TRASH_DIR: &str = ".Trash";
 
@@ -18,8 +18,8 @@ pub struct Root {
 
 pub struct Store {
     pub roots: Vec<Root>,
-    pub notes: Vec<Note>,
-    pub trash: Vec<Note>,
+    pub tasks: Vec<Task>,
+    pub trash: Vec<Task>,
     /// Every non-hidden directory under every root (absolute, roots excluded), sorted.
     pub folders: Vec<PathBuf>,
 }
@@ -56,12 +56,12 @@ pub fn is_md(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "md")
 }
 
-fn load_note(root: usize, path: &Path) -> Result<Note> {
+fn load_task(root: usize, path: &Path) -> Result<Task> {
     let text = fs::read_to_string(path)?;
     let meta = fs::metadata(path)?;
     let modified = meta.modified()?;
     let created = meta.created().unwrap_or(modified);
-    Ok(Note::from_text(
+    Ok(Task::from_text(
         root,
         path.to_path_buf(),
         text,
@@ -70,8 +70,8 @@ fn load_note(root: usize, path: &Path) -> Result<Note> {
     ))
 }
 
-/// Recursively collect notes and folders under `dir`, skipping dot-prefixed entries.
-fn walk(root: usize, dir: &Path, notes: &mut Vec<Note>, folders: &mut Vec<PathBuf>) -> Result<()> {
+/// Recursively collect tasks and folders under `dir`, skipping dot-prefixed entries.
+fn walk(root: usize, dir: &Path, tasks: &mut Vec<Task>, folders: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
@@ -81,10 +81,10 @@ fn walk(root: usize, dir: &Path, notes: &mut Vec<Note>, folders: &mut Vec<PathBu
         let ft = entry.file_type()?;
         if ft.is_dir() {
             folders.push(path.clone());
-            walk(root, &path, notes, folders)?;
+            walk(root, &path, tasks, folders)?;
         } else if ft.is_file() && is_md(&path) {
-            match load_note(root, &path) {
-                Ok(n) => notes.push(n),
+            match load_task(root, &path) {
+                Ok(n) => tasks.push(n),
                 Err(e) => eprintln!("skipping {}: {e}", path.display()),
             }
         }
@@ -179,12 +179,12 @@ impl Store {
     pub fn load(dirs: &[PathBuf]) -> Result<Store> {
         let names = root_names(dirs);
         let mut roots = Vec::with_capacity(dirs.len());
-        let mut notes = Vec::new();
+        let mut tasks = Vec::new();
         let mut trash = Vec::new();
         let mut folders = Vec::new();
         for (i, dir) in dirs.iter().enumerate() {
             fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-            walk(i, dir, &mut notes, &mut folders)?;
+            walk(i, dir, &mut tasks, &mut folders)?;
             let trash_dir = dir.join(TRASH_DIR);
             if trash_dir.is_dir() {
                 let mut ignored = Vec::new();
@@ -195,12 +195,12 @@ impl Store {
                 name: names[i].clone(),
             });
         }
-        notes.sort_by_key(|n| std::cmp::Reverse(n.modified));
+        tasks.sort_by_key(|n| std::cmp::Reverse(n.modified));
         trash.sort_by_key(|n| std::cmp::Reverse(n.modified));
         folders.sort();
         Ok(Store {
             roots,
-            notes,
+            tasks,
             trash,
             folders,
         })
@@ -272,33 +272,33 @@ impl Store {
         }
     }
 
-    /// Save `new_text` into note `idx`. Never overwrites a file that changed on disk since load.
+    /// Save `new_text` into task `idx`. Never overwrites a file that changed on disk since load.
     pub fn save(&mut self, idx: usize, new_text: &str) -> Result<SaveOutcome> {
-        let note = &self.notes[idx];
-        let root = note.root;
-        let dir = note
+        let task = &self.tasks[idx];
+        let root = task.root;
+        let dir = task
             .path
             .parent()
-            .context("note has no parent")?
+            .context("task has no parent")?
             .to_path_buf();
-        if note.path.exists() && mtime(&note.path)? != note.modified {
+        if task.path.exists() && mtime(&task.path)? != task.modified {
             let stamp = chrono::Local::now().format("%Y-%m-%dT%H-%M-%S");
             let stem = format!("{} (conflict {stamp})", slug_of(&title_of(new_text)));
             let target = free_path(&dir, &stem, None);
             write_atomic(&target, new_text)?;
-            let conflict = load_note(root, &target)?;
-            self.notes[idx] = load_note(root, &self.notes[idx].path)?;
-            self.notes.insert(0, conflict);
+            let conflict = load_task(root, &target)?;
+            self.tasks[idx] = load_task(root, &self.tasks[idx].path)?;
+            self.tasks.insert(0, conflict);
             return Ok(SaveOutcome::Conflict(target));
         }
 
-        let old_path = note.path.clone();
-        let created = note.created;
+        let old_path = task.path.clone();
+        let created = task.created;
         let target = free_path(&dir, &slug_of(&title_of(new_text)), Some(&old_path));
         write_atomic(&target, new_text)?;
         // The store follows the new file before the old one is removed, so a failed removal
         // leaves a stale duplicate on disk rather than a store that keeps re-renaming.
-        self.notes[idx] = Note::from_text(
+        self.tasks[idx] = Task::from_text(
             root,
             target.clone(),
             new_text.to_string(),
@@ -311,49 +311,49 @@ impl Store {
         Ok(SaveOutcome::Saved)
     }
 
-    /// Create a templated note in `dir` (must be inside a root), insert at index 0.
+    /// Create a templated task in `dir` (must be inside a root), insert at index 0.
     pub fn create(&mut self, dir: &Path, template: &str) -> Result<usize> {
         let root = self.root_of(dir).context("folder is not inside a root")?;
         let target = free_path(dir, &slug_of(&title_of(template)), None);
         write_atomic(&target, template)?;
-        self.notes.insert(0, load_note(root, &target)?);
+        self.tasks.insert(0, load_task(root, &target)?);
         Ok(0)
     }
 
-    /// Write `text` to exactly `path` (re-creating an externally deleted note), insert at index 0.
+    /// Write `text` to exactly `path` (re-creating an externally deleted task), insert at index 0.
     pub fn create_at(&mut self, path: &Path, text: &str) -> Result<usize> {
         let root = self.root_of(path).context("path is not inside a root")?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         write_atomic(path, text)?;
-        self.notes.retain(|n| n.path != path);
-        self.notes.insert(0, load_note(root, path)?);
+        self.tasks.retain(|n| n.path != path);
+        self.tasks.insert(0, load_task(root, path)?);
         Ok(0)
     }
 
-    /// `root-name/rel/stem` — the CLI identifier of a note (`.md` dropped).
-    pub fn note_id(&self, note: &Note) -> String {
-        let root = &self.roots[note.root];
-        let rel = note.path.strip_prefix(&root.dir).unwrap_or(&note.path);
+    /// `root-name/rel/stem` — the CLI identifier of a task (`.md` dropped).
+    pub fn task_id(&self, task: &Task) -> String {
+        let root = &self.roots[task.root];
+        let rel = task.path.strip_prefix(&root.dir).unwrap_or(&task.path);
         format!("{}/{}", root.name, rel.with_extension("").display())
     }
 
-    /// Note index a `[[target]]` points to: title match (case-insensitive, trimmed) wins,
-    /// else a file stem equal to `slug_of(target)`. Most recently modified first (`notes` order).
+    /// Task index a `[[target]]` points to: title match (case-insensitive, trimmed) wins,
+    /// else a file stem equal to `slug_of(target)`. Most recently modified first (`tasks` order).
     pub fn resolve_link(&self, target: &str) -> Option<usize> {
         let key = link_key(target);
-        if let Some(i) = self.notes.iter().position(|n| link_key(&n.title) == key) {
+        if let Some(i) = self.tasks.iter().position(|n| link_key(&n.title) == key) {
             return Some(i);
         }
         let stem = slug_of(target);
-        self.notes.iter().position(|n| stem_of(&n.path) == stem)
+        self.tasks.iter().position(|n| stem_of(&n.path) == stem)
     }
 
-    /// Indices of notes (other than `idx`) containing a link that resolves to `idx`, in `notes` order.
+    /// Indices of tasks (other than `idx`) containing a link that resolves to `idx`, in `tasks` order.
     pub fn backlinks(&self, idx: usize) -> Vec<usize> {
         let mut cache: HashMap<String, Option<usize>> = HashMap::new();
-        self.notes
+        self.tasks
             .iter()
             .enumerate()
             .filter(|(i, n)| {
@@ -369,12 +369,12 @@ impl Store {
             .collect()
     }
 
-    /// `backlinks(i)` for every note at once: each distinct link target is resolved a single
+    /// `backlinks(i)` for every task at once: each distinct link target is resolved a single
     /// time, so listing a whole vault stays linear in the number of links.
     pub fn backlinks_all(&self) -> Vec<Vec<usize>> {
         let mut cache: HashMap<String, Option<usize>> = HashMap::new();
-        let mut out = vec![Vec::new(); self.notes.len()];
-        for (i, n) in self.notes.iter().enumerate() {
+        let mut out = vec![Vec::new(); self.tasks.len()];
+        for (i, n) in self.tasks.iter().enumerate() {
             let mut seen = Vec::new();
             for l in &n.links {
                 let target = *cache
@@ -392,7 +392,7 @@ impl Store {
         out
     }
 
-    /// Rewrite `[[old_title]]` → `[[new_title]]` on disk in every note not in `skip`.
+    /// Rewrite `[[old_title]]` → `[[new_title]]` on disk in every task not in `skip`.
     /// Returns the paths that were rewritten. Stops at the first write error (earlier files
     /// stay rewritten). No-op when `link_key(old) == link_key(new)`.
     pub fn relink(
@@ -406,24 +406,24 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut done = Vec::new();
-        for j in 0..self.notes.len() {
-            let n = &self.notes[j];
+        for j in 0..self.tasks.len() {
+            let n = &self.tasks[j];
             if skip.contains(&n.path) || !n.links.iter().any(|l| link_key(l) == key) {
                 continue;
             }
-            let text = note::replace_links(&n.text, old_title, new_title);
+            let text = task::replace_links(&n.text, old_title, new_title);
             let path = n.path.clone();
             write_atomic(&path, &text)?;
-            self.notes[j] = load_note(n.root, &path)?;
+            self.tasks[j] = load_task(n.root, &path)?;
             done.push(path);
         }
         Ok(done)
     }
 
     pub fn trash(&mut self, idx: usize) -> Result<()> {
-        let mut note = self.notes.remove(idx);
-        let root = &self.roots[note.root].dir;
-        let rel_parent = note
+        let mut task = self.tasks.remove(idx);
+        let root = &self.roots[task.root].dir;
+        let rel_parent = task
             .path
             .parent()
             .and_then(|p| p.strip_prefix(root).ok())
@@ -433,27 +433,27 @@ impl Store {
         let result = fs::create_dir_all(&trash_dir)
             .map_err(anyhow::Error::from)
             .and_then(|()| {
-                let target = free_path(&trash_dir, &stem_of(&note.path), None);
-                fs::rename(&note.path, &target)?;
+                let target = free_path(&trash_dir, &stem_of(&task.path), None);
+                fs::rename(&task.path, &target)?;
                 Ok(target)
             });
         match result {
             Ok(target) => {
-                note.path = target;
-                self.trash.insert(0, note);
+                task.path = target;
+                self.trash.insert(0, task);
                 Ok(())
             }
             Err(e) => {
-                self.notes.insert(idx, note);
+                self.tasks.insert(idx, task);
                 Err(e)
             }
         }
     }
 
     pub fn restore(&mut self, tidx: usize) -> Result<()> {
-        let mut note = self.trash.remove(tidx);
-        let root = self.roots[note.root].dir.clone();
-        let rel_parent = note
+        let mut task = self.trash.remove(tidx);
+        let root = self.roots[task.root].dir.clone();
+        let rel_parent = task
             .path
             .parent()
             .and_then(|p| p.strip_prefix(root.join(TRASH_DIR)).ok())
@@ -463,19 +463,19 @@ impl Store {
         let result = fs::create_dir_all(&dir)
             .map_err(anyhow::Error::from)
             .and_then(|()| {
-                let target = free_path(&dir, &stem_of(&note.path), None);
-                fs::rename(&note.path, &target)?;
+                let target = free_path(&dir, &stem_of(&task.path), None);
+                fs::rename(&task.path, &target)?;
                 Ok(target)
             });
         match result {
             Ok(target) => {
-                note.path = target;
-                self.notes.insert(0, note);
+                task.path = target;
+                self.tasks.insert(0, task);
                 self.track_dirs(&dir);
                 Ok(())
             }
             Err(e) => {
-                self.trash.insert(tidx, note);
+                self.trash.insert(tidx, task);
                 Err(e)
             }
         }
@@ -492,17 +492,17 @@ impl Store {
         Ok(())
     }
 
-    /// Move note `idx` into folder `dir` (a root or one of `folders`).
-    pub fn move_note(&mut self, idx: usize, dir: &Path) -> Result<()> {
+    /// Move task `idx` into folder `dir` (a root or one of `folders`).
+    pub fn move_task(&mut self, idx: usize, dir: &Path) -> Result<()> {
         let root = self.root_of(dir).context("folder is not inside a root")?;
-        let note = &mut self.notes[idx];
-        if note.path.parent() == Some(dir) {
+        let task = &mut self.tasks[idx];
+        if task.path.parent() == Some(dir) {
             bail!("already in that folder");
         }
-        let target = free_path(dir, &stem_of(&note.path), None);
-        fs::rename(&note.path, &target)?;
-        note.path = target;
-        note.root = root;
+        let target = free_path(dir, &stem_of(&task.path), None);
+        fs::rename(&task.path, &target)?;
+        task.path = target;
+        task.root = root;
         Ok(())
     }
 
@@ -531,7 +531,7 @@ impl Store {
             bail!("folder exists");
         }
         fs::rename(dir, &new)?;
-        for n in &mut self.notes {
+        for n in &mut self.tasks {
             if let Ok(rest) = n.path.strip_prefix(dir) {
                 n.path = new.join(rest);
             }
@@ -545,16 +545,16 @@ impl Store {
         Ok(new)
     }
 
-    /// Empty folder → removed; otherwise moved (with its notes) to `.Trash/<rel>`.
+    /// Empty folder → removed; otherwise moved (with its tasks) to `.Trash/<rel>`.
     pub fn delete_folder(&mut self, dir: &Path) -> Result<()> {
         let r = self.root_of(dir).context("folder is not inside a root")?;
         let root = self.roots[r].dir.clone();
         if dir == root {
             bail!("cannot delete a root folder");
         }
-        let has_notes = self.notes.iter().any(|n| n.path.starts_with(dir));
+        let has_tasks = self.tasks.iter().any(|n| n.path.starts_with(dir));
         let has_subs = self.folders.iter().any(|f| f != dir && f.starts_with(dir));
-        if !has_notes && !has_subs {
+        if !has_tasks && !has_subs {
             fs::remove_dir(dir)?;
         } else {
             let rel = dir.strip_prefix(&root)?;
@@ -564,10 +564,10 @@ impl Store {
             fs::create_dir_all(&trash_parent)?;
             let target = free_dir(&trash_parent, file_name(dir));
             fs::rename(dir, &target)?;
-            let (moved, kept): (Vec<Note>, Vec<Note>) = std::mem::take(&mut self.notes)
+            let (moved, kept): (Vec<Task>, Vec<Task>) = std::mem::take(&mut self.tasks)
                 .into_iter()
                 .partition(|n| n.path.starts_with(dir));
-            self.notes = kept;
+            self.tasks = kept;
             for mut n in moved {
                 if let Ok(rest) = n.path.strip_prefix(dir) {
                     n.path = target.join(rest);
@@ -590,20 +590,20 @@ impl Store {
         let list = if in_trash {
             &mut self.trash
         } else {
-            &mut self.notes
+            &mut self.tasks
         };
         let pos = list.iter().position(|n| n.path == path);
-        match load_note(root, path) {
-            Ok(note) => match pos {
+        match load_task(root, path) {
+            Ok(task) => match pos {
                 Some(i) => {
-                    if list[i].modified == note.modified && list[i].text == note.text {
+                    if list[i].modified == task.modified && list[i].text == task.text {
                         return Reload::Ignored;
                     }
-                    list[i] = note;
+                    list[i] = task;
                     Reload::Updated
                 }
                 None => {
-                    list.insert(0, note);
+                    list.insert(0, task);
                     Reload::Added
                 }
             },
@@ -624,7 +624,7 @@ mod tests {
 
     fn temp_dir() -> PathBuf {
         let d = std::env::temp_dir().join(format!(
-            "notes-rs-test-{}-{}",
+            "todo-rs-test-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -645,7 +645,7 @@ mod tests {
         let path = dir.join("groceries.md");
         fs::write(&path, "# Groceries\n\nmilk\n").unwrap();
         let mut store = load(&dir);
-        assert_eq!(store.notes.len(), 1);
+        assert_eq!(store.tasks.len(), 1);
 
         std::thread::sleep(std::time::Duration::from_millis(1100));
         fs::write(&path, "# Groceries\n\nexternal edit\n").unwrap();
@@ -671,8 +671,8 @@ mod tests {
                 .unwrap()
                 .contains("conflict")
         );
-        assert_eq!(store.notes.len(), 2);
-        assert!(store.notes.iter().any(|n| n.text.contains("external edit")));
+        assert_eq!(store.tasks.len(), 2);
+        assert!(store.tasks.iter().any(|n| n.text.contains("external edit")));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -686,7 +686,7 @@ mod tests {
 
         assert_eq!(store.save(idx, "# Taken\nnew").unwrap(), SaveOutcome::Saved);
         assert!(!dir.join("untitled.md").exists());
-        assert_eq!(store.notes[idx].path, dir.join("taken-2.md"));
+        assert_eq!(store.tasks[idx].path, dir.join("taken-2.md"));
         assert_eq!(
             fs::read_to_string(dir.join("taken.md")).unwrap(),
             "# Taken\n"
@@ -697,7 +697,7 @@ mod tests {
             store.save(idx, "# Taken\nnewer").unwrap(),
             SaveOutcome::Saved
         );
-        assert_eq!(store.notes[idx].path, dir.join("taken-2.md"));
+        assert_eq!(store.tasks[idx].path, dir.join("taken-2.md"));
         assert!(
             !fs::read_dir(&dir)
                 .unwrap()
@@ -713,7 +713,7 @@ mod tests {
         let mut store = load(&dir);
         store.trash(0).unwrap();
         assert!(dir.join(TRASH_DIR).join("a.md").exists());
-        assert!(store.notes.is_empty() && store.trash.len() == 1);
+        assert!(store.tasks.is_empty() && store.trash.len() == 1);
         store.restore(0).unwrap();
         assert!(dir.join("a.md").exists());
         store.trash(0).unwrap();
@@ -757,13 +757,13 @@ mod tests {
         fs::remove_dir_all(&nested).unwrap();
         store.restore(0).unwrap();
         assert!(nested.join("x.md").exists());
-        assert_eq!(store.notes[0].path, nested.join("x.md"));
+        assert_eq!(store.tasks[0].path, nested.join("x.md"));
         assert!(store.folders.contains(&nested));
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn delete_folder_moves_notes_to_trash() {
+    fn delete_folder_moves_tasks_to_trash() {
         let dir = temp_dir();
         let mut store = load(&dir);
         let work = store.create_folder(&dir, "work").unwrap();
@@ -779,7 +779,7 @@ mod tests {
         store.delete_folder(&work).unwrap();
         assert!(!work.exists());
         assert!(dir.join(TRASH_DIR).join("work").join("p.md").exists());
-        assert!(store.notes.is_empty());
+        assert!(store.tasks.is_empty());
         assert_eq!(
             store.trash[0].path,
             dir.join(TRASH_DIR).join("work").join("p.md")
@@ -793,16 +793,16 @@ mod tests {
     }
 
     #[test]
-    fn move_note_updates_root_and_path() {
+    fn move_task_updates_root_and_path() {
         let a = temp_dir();
         let b = temp_dir();
         fs::write(a.join("n.md"), "# N\n").unwrap();
         let mut store = Store::load(&[a.clone(), b.clone()]).unwrap();
-        assert_eq!(store.notes[0].root, 0);
-        assert!(store.move_note(0, &a).is_err());
-        store.move_note(0, &b).unwrap();
-        assert_eq!(store.notes[0].root, 1);
-        assert_eq!(store.notes[0].path, b.join("n.md"));
+        assert_eq!(store.tasks[0].root, 0);
+        assert!(store.move_task(0, &a).is_err());
+        store.move_task(0, &b).unwrap();
+        assert_eq!(store.tasks[0].root, 1);
+        assert_eq!(store.tasks[0].path, b.join("n.md"));
         assert!(b.join("n.md").exists() && !a.join("n.md").exists());
         assert_eq!(store.classify(&b.join("n.md")), Some((1, false)));
         assert_eq!(
@@ -824,7 +824,7 @@ mod tests {
         store.reload_path(&sub.join("n.md"));
         let new = store.rename_folder(&work, "mtg").unwrap();
         assert_eq!(new, dir.join("mtg"));
-        assert_eq!(store.notes[0].path, new.join("sub").join("n.md"));
+        assert_eq!(store.tasks[0].path, new.join("sub").join("n.md"));
         assert_eq!(store.folders, vec![new.clone(), new.join("sub")]);
         assert!(new.join("sub").join("n.md").exists());
         fs::remove_dir_all(&dir).unwrap();
@@ -832,7 +832,7 @@ mod tests {
 
     fn idx(store: &Store, name: &str) -> usize {
         store
-            .notes
+            .tasks
             .iter()
             .position(|n| n.path.file_name().unwrap() == name)
             .unwrap()
@@ -868,7 +868,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_artefacts_are_skipped_but_conflict_copies_are_notes() {
+    fn sync_artefacts_are_skipped_but_conflict_copies_are_tasks() {
         let dir = temp_dir();
         for d in [".stfolder", ".git", ".stversions"] {
             fs::create_dir(dir.join(d)).unwrap();
@@ -882,7 +882,7 @@ mod tests {
         fs::write(dir.join(".plan.md.icloud"), "").unwrap();
         fs::write(dir.join("~syncthing~plan.md.tmp"), "x").unwrap();
         let store = load(&dir);
-        let mut titles: Vec<&str> = store.notes.iter().map(|n| n.title.as_str()).collect();
+        let mut titles: Vec<&str> = store.tasks.iter().map(|n| n.title.as_str()).collect();
         titles.sort();
         assert_eq!(titles, ["Other", "Plan"]);
         assert!(store.folders.is_empty());
@@ -898,7 +898,7 @@ mod tests {
         let store = load(&dir);
         let all = store.backlinks_all();
         for (i, links) in all.iter().enumerate() {
-            assert_eq!(*links, store.backlinks(i), "note {i}");
+            assert_eq!(*links, store.backlinks(i), "task {i}");
         }
         assert_eq!(all[idx(&store, "c.md")].len(), 2);
         fs::remove_dir_all(&dir).unwrap();
@@ -919,7 +919,7 @@ mod tests {
             "# A\n\nsee [[Bee]]\n"
         );
         assert_eq!(fs::read_to_string(&d).unwrap(), "# D\n\n[[B]]\n");
-        assert_eq!(store.notes[idx(&store, "a.md")].links, vec!["Bee"]);
+        assert_eq!(store.tasks[idx(&store, "a.md")].links, vec!["Bee"]);
         assert!(store.relink("x", "X", &[]).unwrap().is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -929,13 +929,13 @@ mod tests {
         let dir = temp_dir();
         let mut store = load(&dir);
         let i = store.create(&dir, "# Groceries\n").unwrap();
-        assert_eq!(store.notes[i].path, dir.join("groceries.md"));
+        assert_eq!(store.tasks[i].path, dir.join("groceries.md"));
         assert_eq!(
-            store.note_id(&store.notes[i]),
+            store.task_id(&store.tasks[i]),
             format!("{}/groceries", store.roots[0].name)
         );
         let i = store.create(&dir, "# ").unwrap();
-        assert_eq!(store.notes[i].path, dir.join("untitled.md"));
+        assert_eq!(store.tasks[i].path, dir.join("untitled.md"));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

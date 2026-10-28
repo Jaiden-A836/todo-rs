@@ -3,8 +3,8 @@ use std::time::SystemTime;
 
 /// One Markdown file in the vault.
 #[derive(Debug, Clone)]
-pub struct Note {
-    /// Index of the root folder this note lives under (`Store::roots`).
+pub struct Task {
+    /// Index of the root folder this task lives under (`Store::roots`).
     pub root: usize,
     /// Absolute path of the file on disk.
     pub path: PathBuf,
@@ -21,7 +21,7 @@ pub struct Note {
     pub created: SystemTime,
 }
 
-impl Note {
+impl Task {
     pub fn from_text(
         root: usize,
         path: PathBuf,
@@ -327,16 +327,16 @@ mod tests {
     fn title_falls_through_bare_heading_marker() {
         assert_eq!(title_of("# \n\nfirst line\nsecond"), "first line");
         let t = SystemTime::UNIX_EPOCH;
-        let n = Note::from_text(0, "/x.md".into(), "# \n\nfirst line\nsecond\n".into(), t, t);
+        let n = Task::from_text(0, "/x.md".into(), "# \n\nfirst line\nsecond\n".into(), t, t);
         assert_eq!(n.preview(), "second");
     }
 
     #[test]
     fn preview_strips_markers() {
         let t = SystemTime::UNIX_EPOCH;
-        let n = Note::from_text(0, "/x.md".into(), "# T\n\n- [ ] milk\n".into(), t, t);
+        let n = Task::from_text(0, "/x.md".into(), "# T\n\n- [ ] milk\n".into(), t, t);
         assert_eq!(n.preview(), "milk");
-        let n = Note::from_text(0, "/x.md".into(), "# T\n#work/x done\n".into(), t, t);
+        let n = Task::from_text(0, "/x.md".into(), "# T\n#work/x done\n".into(), t, t);
         assert_eq!(n.preview(), "#work/x done");
     }
 

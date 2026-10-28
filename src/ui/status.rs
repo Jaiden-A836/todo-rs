@@ -1,4 +1,4 @@
-//! Bottom status bar: `<< context · message` on the left, `this note · app` on the right.
+//! Bottom status bar: `<< context · message` on the left, `this task · app` on the right.
 
 use super::*;
 
@@ -70,12 +70,12 @@ pub(super) fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits)
     // Left: where am I.
     let mut left: Vec<Seg> = Vec::new();
     left.push(hit(app.filter_label(), dim_s, &mut hits.status_filter));
-    // `All notes · 8` / `notes · 8` rather than `notes · 8 notes`.
+    // `All tasks · 8` / `tasks · 8` rather than `tasks · 8 tasks`.
     let label = app.filter_label();
-    let count = if label.to_lowercase().contains("note") {
+    let count = if label.to_lowercase().contains("task") {
         n.to_string()
     } else {
-        format!("{n} {}", if n == 1 { "note" } else { "notes" })
+        format!("{n} {}", if n == 1 { "task" } else { "tasks" })
     };
     left.push(seg(count, dim_s).shrink(4, vec![n.to_string()]));
     if app.filter == Filter::Trash {
@@ -97,7 +97,7 @@ pub(super) fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits)
         left.push(seg(format!("● {text}"), Style::new().fg(color)).shrink(6, vec![String::new()]));
     }
 
-    // Right: this note, then the app.
+    // Right: this task, then the app.
     let mut right: Vec<Seg> = Vec::new();
     if let Some(tab) = app.active_tab() {
         let (color, state) = if tab.dirty {
@@ -106,11 +106,11 @@ pub(super) fn draw_status(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits)
             (ok(), "saved")
         };
         right.push(seg(format!("● {state}"), Style::new().fg(color)).shrink(7, vec!["●".into()]));
-        if let Some(note) = app.current_note() {
-            let words = note.text.split_whitespace().count();
+        if let Some(task) = app.current_task() {
+            let words = task.text.split_whitespace().count();
             right.push(seg(format!("{words} words"), dim_s).shrink(1, vec![String::new()]));
         }
-        if let Some(idx) = app.store.notes.iter().position(|n| n.path == tab.path) {
+        if let Some(idx) = app.store.tasks.iter().position(|n| n.path == tab.path) {
             let n = app.store.backlinks(idx).len();
             if n > 0 {
                 right.push(

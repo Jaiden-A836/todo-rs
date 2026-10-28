@@ -15,7 +15,7 @@ pub enum Scope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Quit,
-    NewNote,
+    NewTask,
     TogglePreview,
     CloseTab,
     NextTab,
@@ -94,7 +94,7 @@ const fn doc(scope: Scope, keys: &'static str, label: &'static str) -> Binding {
 use Scope::*;
 
 pub const BINDINGS: &[Binding] = &[
-    bind(Global, Action::NewNote, "new note", &[ctrl('t')]),
+    bind(Global, Action::NewTask, "new task", &[ctrl('t')]),
     bind(
         Global,
         Action::TogglePreview,
@@ -252,7 +252,7 @@ mod tests {
         let ev = |code, mods| KeyEvent::new(code, mods);
         assert_eq!(
             lookup(&ev(KeyCode::Char('t'), KeyModifiers::CONTROL)),
-            Some(Action::NewNote)
+            Some(Action::NewTask)
         );
         assert_eq!(
             lookup(&ev(KeyCode::Char('.'), KeyModifiers::ALT)),

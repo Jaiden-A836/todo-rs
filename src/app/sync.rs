@@ -5,7 +5,7 @@ use super::*;
 /// `dir/stem (conflict <stamp>).md` next to `path`.
 fn conflict_path(path: &Path) -> PathBuf {
     let stamp = chrono::Local::now().format("%Y-%m-%dT%H-%M-%S");
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("note");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("task");
     path.with_file_name(format!("{stem} (conflict {stamp}).md"))
 }
 
@@ -36,7 +36,7 @@ impl App {
                 }
                 let mut i = 0;
                 while i < self.tabs.len() {
-                    match self.tab_note(i) {
+                    match self.tab_task(i) {
                         Some(n) => {
                             let text = n.text.clone();
                             if !self.tabs[i].dirty && self.tabs[i].editor.lines.to_string() != text
@@ -52,7 +52,7 @@ impl App {
             }
             Reload::Updated => {
                 if let Some(i) = tab_i {
-                    let text = self.tab_note(i).map(|n| n.text.clone()).unwrap_or_default();
+                    let text = self.tab_task(i).map(|n| n.text.clone()).unwrap_or_default();
                     self.reload_tab(i, &text);
                 }
                 self.set_status(
@@ -65,9 +65,9 @@ impl App {
                     let new = self.renamed_to(&path);
                     match (self.tabs[i].dirty, new) {
                         (false, Some(new)) => {
-                            // A rename (e.g. `notes-rs write` changing the title): follow it.
+                            // A rename (e.g. `todo-rs write` changing the title): follow it.
                             let text = self
-                                .note_by_path(&new)
+                                .task_by_path(&new)
                                 .map(|(n, _)| n.text.clone())
                                 .unwrap_or_default();
                             self.tabs[i].path = new.clone();
@@ -85,7 +85,7 @@ impl App {
                             match self.store.create_at(&copy, &text) {
                                 Ok(_) => {
                                     let disk = self
-                                        .note_by_path(&new)
+                                        .task_by_path(&new)
                                         .map(|(n, _)| n.text.clone())
                                         .unwrap_or_default();
                                     self.tabs[i].path = new.clone();
@@ -121,13 +121,13 @@ impl App {
         self.refresh();
     }
 
-    /// The note `old` was renamed to: a file that appeared in the same watcher batch, in the
+    /// The task `old` was renamed to: a file that appeared in the same watcher batch, in the
     /// same folder, and that no tab shows yet.
     fn renamed_to(&self, old: &Path) -> Option<PathBuf> {
         self.batch_added
             .iter()
             .filter(|p| p.as_path() != old && p.parent() == old.parent())
-            .filter(|p| self.note_by_path(p).is_some())
+            .filter(|p| self.task_by_path(p).is_some())
             .find(|p| !self.tabs.iter().any(|t| &t.path == *p))
             .cloned()
     }
@@ -154,7 +154,7 @@ impl App {
         let known: Vec<bool> = self
             .tabs
             .iter()
-            .map(|t| self.note_by_path(&t.path).is_some())
+            .map(|t| self.task_by_path(&t.path).is_some())
             .collect();
         let active_path = self.active_tab().map(|t| t.path.clone());
         let mut keep = known.into_iter();

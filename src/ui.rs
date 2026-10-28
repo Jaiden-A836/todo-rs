@@ -12,7 +12,7 @@ use crate::app::{
 };
 use crate::config::{self, Dates, EditorKeys, TabNumbers};
 use crate::index::Filter;
-use crate::note::Note;
+use crate::task::Task;
 
 /// "Industrial Forge" palette, set once at startup from `config.toml` `[theme]`.
 /// Semantic roles (background/surface/border/text/accent) so the look can be adjusted
@@ -350,7 +350,7 @@ pub struct Hits {
     pub status_help: Rect,
     pub status_sort: Rect,
     pub status_filter: Rect,
-    /// `↩ N` backlinks count of the active note.
+    /// `↩ N` backlinks count of the active task.
     pub status_backlinks: Rect,
     pub settings_link: Rect,
     /// Narrow layout: fold header above the tree.

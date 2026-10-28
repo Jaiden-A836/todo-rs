@@ -1,15 +1,15 @@
-//! Note actions: create, trash/undo, restore, purge.
+//! Task actions: create, trash/undo, restore, purge.
 
 use super::*;
 
 impl App {
-    pub(super) fn new_note(&mut self) {
-        self.new_note_in(None, None);
+    pub(super) fn new_task(&mut self) {
+        self.new_task_in(None, None);
     }
 
-    /// Create a note in `dir` (default: current folder filter or first root),
+    /// Create a task in `dir` (default: current folder filter or first root),
     /// optionally pre-filled with `#tag` below the title.
-    pub(super) fn new_note_in(&mut self, dir: Option<PathBuf>, tag: Option<String>) {
+    pub(super) fn new_task_in(&mut self, dir: Option<PathBuf>, tag: Option<String>) {
         let Some(first) = self.store.roots.first().map(|r| r.dir.clone()) else {
             self.open_first_run();
             return;
@@ -21,7 +21,7 @@ impl App {
         let template = self.cfg.editor.template.clone();
         match self.store.create(&dir, &template) {
             Ok(idx) => {
-                let path = self.store.notes[idx].path.clone();
+                let path = self.store.tasks[idx].path.clone();
                 let keep = match &self.filter {
                     Filter::Folder(d) => dir.starts_with(d),
                     Filter::Tag(t) => tag.as_deref() == Some(t.as_str()),
@@ -33,7 +33,7 @@ impl App {
                 self.search_active = false;
                 self.query = single_line("");
                 self.refresh();
-                self.show_note(path, true);
+                self.show_task(path, true);
                 if let Some(tag) = tag {
                     let text = format!("{}\n\n#{tag}\n", template.trim_end_matches('\n'));
                     if let Some(t) = self.active_tab_mut() {
@@ -66,7 +66,7 @@ impl App {
             self.overlay = Overlay::Confirm(ConfirmAction::Purge(path));
             return;
         }
-        let path = self.store.notes[idx].path.clone();
+        let path = self.store.tasks[idx].path.clone();
         self.trash_path(path);
     }
 
@@ -79,7 +79,7 @@ impl App {
             // Saving may have renamed the file after a title change.
             path = self.tabs[i].path.clone();
         }
-        let Some(idx) = self.store.notes.iter().position(|n| n.path == path) else {
+        let Some(idx) = self.store.tasks.iter().position(|n| n.path == path) else {
             return;
         };
         match self.store.trash(idx) {

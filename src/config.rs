@@ -37,7 +37,7 @@ pub struct Appearance {
     /// One-line list items instead of title + preview.
     pub compact: bool,
     pub dates: Dates,
-    /// Note counts on the right of tree rows.
+    /// Task counts on the right of tree rows.
     pub counts: bool,
     pub sidebar_width: u16,
     pub tab_numbers: TabNumbers,
@@ -61,7 +61,7 @@ pub struct Editor {
     pub keys: EditorKeys,
     /// Idle time before a dirty tab is written, in milliseconds.
     pub autosave_ms: u64,
-    /// Initial text of a new note; the cursor lands at the end of its first line.
+    /// Initial text of a new task; the cursor lands at the end of its first line.
     pub template: String,
     pub wrap: bool,
     pub highlight: Highlight,
@@ -130,7 +130,7 @@ pub struct Config {
     pub roots: Vec<PathBuf>,
     /// `--dir` was given: roots are session-only and not editable.
     pub roots_fixed: bool,
-    /// No config file yet: ask where the notes live.
+    /// No config file yet: ask where the tasks live.
     pub first_run: bool,
     /// `config.toml` location; `None` (headless tests) makes `save` a no-op.
     pub path: Option<PathBuf>,
@@ -144,7 +144,7 @@ pub struct Config {
 struct RawConfig {
     roots: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    notes_dir: Option<String>,
+    tasks_dir: Option<String>,
     appearance: Appearance,
     editor: Editor,
     #[serde(skip_serializing_if = "RawTheme::is_empty")]
@@ -261,15 +261,15 @@ pub fn contract_tilde(p: &Path) -> String {
     p.display().to_string()
 }
 
-pub fn default_notes_dir() -> PathBuf {
+pub fn default_tasks_dir() -> PathBuf {
     dirs::document_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("notes")
+        .join("tasks")
 }
 
 pub fn config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("notes-rs").join("config.toml"))
+    dirs::config_dir().map(|d| d.join("todo-rs").join("config.toml"))
 }
 
 fn read_raw(path: &Path) -> Result<RawConfig> {
@@ -283,13 +283,13 @@ fn read_raw(path: &Path) -> Result<RawConfig> {
 /// Create (if needed) and canonicalize a root folder.
 pub fn resolve_root(dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)
-        .with_context(|| format!("creating notes dir {}", dir.display()))?;
+        .with_context(|| format!("creating tasks dir {}", dir.display()))?;
     dir.canonicalize()
-        .with_context(|| format!("resolving notes dir {}", dir.display()))
+        .with_context(|| format!("resolving tasks dir {}", dir.display()))
 }
 
-/// Precedence: `--dir` > config `roots` > config `notes_dir`. With no config and no
-/// `--dir` the roots stay empty and `first_run` is set so the app can ask where notes live.
+/// Precedence: `--dir` > config `roots` > config `tasks_dir`. With no config and no
+/// `--dir` the roots stay empty and `first_run` is set so the app can ask where tasks live.
 pub fn load(cli_dir: Option<PathBuf>) -> Result<Config> {
     let path = config_path();
     let exists = path.as_ref().is_some_and(|p| p.exists());
@@ -303,7 +303,7 @@ pub fn load(cli_dir: Option<PathBuf>) -> Result<Config> {
         Some(d) => vec![d],
         None if !raw.roots.is_empty() => raw.roots.iter().map(|r| expand_tilde(r)).collect(),
         None => raw
-            .notes_dir
+            .tasks_dir
             .as_deref()
             .map(expand_tilde)
             .into_iter()
@@ -312,7 +312,7 @@ pub fn load(cli_dir: Option<PathBuf>) -> Result<Config> {
     let mut roots: Vec<PathBuf> = Vec::with_capacity(dirs.len());
     for d in &dirs {
         let r = resolve_root(d)?;
-        // A root inside another root would load its notes twice; keep the outer one.
+        // A root inside another root would load its tasks twice; keep the outer one.
         if roots.iter().any(|x| r.starts_with(x)) {
             continue;
         }
@@ -352,7 +352,7 @@ pub fn save(cfg: &Config) -> Result<()> {
     let mut raw = read_raw(&path)?;
     if !cfg.roots_fixed {
         raw.roots = cfg.roots.iter().map(|r| contract_tilde(r)).collect();
-        raw.notes_dir = None;
+        raw.tasks_dir = None;
     }
     raw.appearance = cfg.appearance;
     raw.editor = cfg.editor.clone();

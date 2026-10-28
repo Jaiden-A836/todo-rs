@@ -2,7 +2,7 @@ mod app;
 mod cli;
 mod config;
 mod index;
-mod note;
+mod task;
 mod session;
 mod store;
 mod ui;
@@ -23,7 +23,7 @@ use crate::store::Store;
 #[derive(Parser)]
 #[command(version, about = env!("CARGO_PKG_DESCRIPTION"))]
 struct Args {
-    /// Single notes folder for this session (overrides config `roots`).
+    /// Single tasks folder for this session (overrides config `roots`).
     #[arg(long, global = true)]
     dir: Option<PathBuf>,
     /// Machine-readable output for subcommands.
@@ -106,7 +106,7 @@ fn diagnose_colors(dir: Option<PathBuf>) -> anyhow::Result<()> {
     let mode = ui::theme::detect_color_mode();
     let p = ui::theme::adapt(cfg.theme, mode);
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "(unset)".into());
-    println!("notes-rs color diagnostic");
+    println!("todo-rs color diagnostic");
     println!("  TERM_PROGRAM        : {}", env("TERM_PROGRAM"));
     println!("  TERM                : {}", env("TERM"));
     println!("  COLORTERM           : {}", env("COLORTERM"));
@@ -136,7 +136,7 @@ fn diagnose_colors(dir: Option<PathBuf>) -> anyhow::Result<()> {
     println!(
         "If these swatches look correct but the running app does not, the difference is in \
          your terminal's own window rendering (dimming, transparency, inactive-window \
-         effects), not in notes-rs."
+         effects), not in todo-rs."
     );
     Ok(())
 }

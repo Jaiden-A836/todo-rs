@@ -95,7 +95,7 @@ impl App {
                 Some(Target::PopupRow(i)) => self.accept_popup(Some(i)),
                 Some(Target::Tab(i)) => self.activate_tab(i),
                 Some(Target::TabClose) => self.close_tab(self.active),
-                Some(Target::TabNew) => self.new_note(),
+                Some(Target::TabNew) => self.new_task(),
                 Some(Target::PanelSwitch) => self.toggle_sidebar(),
                 Some(Target::StatusKeys) => self.toggle_editor_keys(),
                 Some(Target::StatusHelp) => self.open_help(),
@@ -149,7 +149,7 @@ impl App {
                             .and_then(markdown::list_line)
                             .and_then(|it| it.checkbox)
                             .is_some_and(|b| (b..b + 3).contains(&cur.col));
-                        // Ctrl+click: `[[link]]` opens the note, `#tag` filters the list.
+                        // Ctrl+click: `[[link]]` opens the task, `#tag` filters the list.
                         let ctrl = m.modifiers.contains(KeyModifiers::CONTROL);
                         let link = ctrl
                             .then(|| line.as_deref().and_then(|l| markdown::link_at(l, cur.col)))
@@ -229,13 +229,13 @@ impl App {
                     self.overlay = Overlay::None;
                 }
             }
-            Overlay::Picker(note) => {
+            Overlay::Picker(task) => {
                 if !down {
                     return;
                 }
                 if let Some(i) = self.hits.overlay_row(pos) {
                     if self.picker_sel == i {
-                        self.submit_picker(note);
+                        self.submit_picker(task);
                     } else {
                         self.picker_sel = i;
                     }

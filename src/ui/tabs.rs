@@ -14,7 +14,7 @@ pub(super) fn draw_tabs(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let per_tab = width.saturating_sub(plus.len() + 4) / n;
     let title_w = per_tab.saturating_sub(chrome).clamp(6, 28);
     if app.tabs.is_empty() {
-        let mut spans = vec![Span::styled(" no open notes ", dim_s)];
+        let mut spans = vec![Span::styled(" no open tasks ", dim_s)];
         let gap = width.saturating_sub(15 + plus.len());
         spans.push(Span::raw(" ".repeat(gap)));
         spans.push(Span::styled(plus, dim_s));
@@ -32,7 +32,7 @@ pub(super) fn draw_tabs(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let mut items: Vec<(Vec<Span>, usize)> = Vec::with_capacity(app.tabs.len());
     for (i, tab) in app.tabs.iter().enumerate() {
         let title = app
-            .tab_note(i)
+            .tab_task(i)
             .map(|n| n.title.clone())
             .unwrap_or_else(|| "?".into());
         let active = i == app.active;

@@ -5,13 +5,13 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuAction {
     OpenPinned(PathBuf),
-    MoveNote(PathBuf),
-    TrashNote(PathBuf),
-    RestoreNote(PathBuf),
-    PurgeNote(PathBuf),
+    MoveTask(PathBuf),
+    TrashTask(PathBuf),
+    RestoreTask(PathBuf),
+    PurgeTask(PathBuf),
     CopyPath(PathBuf),
-    NewNoteIn(Option<PathBuf>),
-    NewNoteTag(String),
+    NewTaskIn(Option<PathBuf>),
+    NewTaskTag(String),
     NewFolder(PathBuf),
     RenameFolder(PathBuf),
     DeleteFolder(PathBuf),
@@ -81,12 +81,12 @@ impl App {
             return match self.tree_rows.get(self.tree_offset + i) {
                 Some(TreeRow::Folder(f)) if self.is_root(&f.dir) => vec![
                     item(
-                        "new note here",
+                        "new task here",
                         Some('n'),
-                        A::NewNoteIn(Some(f.dir.clone())),
+                        A::NewTaskIn(Some(f.dir.clone())),
                     ),
                     item("new subfolder…", Some('N'), A::NewFolder(f.dir.clone())),
-                    item("remove from notes-rs…", Some('D'), A::RemoveRoot(f.root)),
+                    item("remove from todo-rs…", Some('D'), A::RemoveRoot(f.root)),
                     item(
                         if f.has_children {
                             "collapse / expand"
@@ -99,9 +99,9 @@ impl App {
                 ],
                 Some(TreeRow::Folder(f)) => vec![
                     item(
-                        "new note here",
+                        "new task here",
                         Some('n'),
-                        A::NewNoteIn(Some(f.dir.clone())),
+                        A::NewTaskIn(Some(f.dir.clone())),
                     ),
                     item("new subfolder…", Some('N'), A::NewFolder(f.dir.clone())),
                     item("rename…", Some('R'), A::RenameFolder(f.dir.clone())),
@@ -118,9 +118,9 @@ impl App {
                 ],
                 Some(TreeRow::Tag(t)) => vec![
                     item(
-                        &format!("new note with #{}", t.path),
+                        &format!("new task with #{}", t.path),
                         Some('n'),
-                        A::NewNoteTag(t.path.clone()),
+                        A::NewTaskTag(t.path.clone()),
                     ),
                     item(
                         if t.has_children {
@@ -132,7 +132,7 @@ impl App {
                         A::ToggleFold(self.tree_offset + i),
                     ),
                 ],
-                Some(TreeRow::All) => vec![item("new note", Some('n'), A::NewNoteIn(None))],
+                Some(TreeRow::All) => vec![item("new task", Some('n'), A::NewTaskIn(None))],
                 _ => Vec::new(),
             };
         }
@@ -140,18 +140,18 @@ impl App {
             let Some(&idx) = self.visible.get(self.list_offset + i) else {
                 return Vec::new();
             };
-            let path = self.active_notes()[idx].path.clone();
+            let path = self.active_tasks()[idx].path.clone();
             return if self.filter == Filter::Trash {
                 vec![
-                    item("restore", Some('r'), A::RestoreNote(path.clone())),
-                    item("delete permanently…", Some('d'), A::PurgeNote(path.clone())),
+                    item("restore", Some('r'), A::RestoreTask(path.clone())),
+                    item("delete permanently…", Some('d'), A::PurgeTask(path.clone())),
                     item("copy path", Some('y'), A::CopyPath(path)),
                 ]
             } else {
                 vec![
                     item("open in new tab", Some('o'), A::OpenPinned(path.clone())),
-                    item("move to folder…", Some('m'), A::MoveNote(path.clone())),
-                    item("trash", Some('d'), A::TrashNote(path.clone())),
+                    item("move to folder…", Some('m'), A::MoveTask(path.clone())),
+                    item("trash", Some('d'), A::TrashTask(path.clone())),
                     item("copy path", Some('y'), A::CopyPath(path)),
                 ]
             };
@@ -174,7 +174,7 @@ impl App {
             return items;
         }
         // Empty space: list body, tab bar, status bar.
-        let mut items = vec![item("new note", Some('n'), A::NewNoteIn(None))];
+        let mut items = vec![item("new task", Some('n'), A::NewTaskIn(None))];
         for (mode, key) in [
             (SortMode::Modified, '1'),
             (SortMode::Title, '2'),
@@ -214,12 +214,12 @@ impl App {
         self.overlay = Overlay::None;
         match action {
             A::OpenPinned(p) => {
-                self.show_note(p, true);
+                self.show_task(p, true);
                 self.focus = Pane::Editor;
             }
-            A::MoveNote(p) => self.open_picker_for(p),
-            A::TrashNote(p) => self.trash_path(p),
-            A::RestoreNote(p) => {
+            A::MoveTask(p) => self.open_picker_for(p),
+            A::TrashTask(p) => self.trash_path(p),
+            A::RestoreTask(p) => {
                 if let Some(t) = self.store.trash.iter().position(|n| n.path == p) {
                     match self.store.restore(t) {
                         Ok(()) => {
@@ -234,10 +234,10 @@ impl App {
                     }
                 }
             }
-            A::PurgeNote(p) => self.overlay = Overlay::Confirm(ConfirmAction::Purge(p)),
+            A::PurgeTask(p) => self.overlay = Overlay::Confirm(ConfirmAction::Purge(p)),
             A::CopyPath(p) => self.copy_to_clipboard(&p.display().to_string()),
-            A::NewNoteIn(d) => self.new_note_in(d, None),
-            A::NewNoteTag(t) => self.new_note_in(None, Some(t)),
+            A::NewTaskIn(d) => self.new_task_in(d, None),
+            A::NewTaskTag(t) => self.new_task_in(None, Some(t)),
             A::NewFolder(d) => self.prompt_new_folder(d),
             A::RenameFolder(d) => self.prompt_rename_folder(d),
             A::DeleteFolder(d) => self.confirm_delete_folder(d),

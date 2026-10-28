@@ -1,4 +1,4 @@
-//! Resolving the note / folder identifiers accepted on the command line.
+//! Resolving the task / folder identifiers accepted on the command line.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,16 +7,16 @@ use anyhow::{Result, bail};
 use nucleo_matcher::Matcher;
 
 use crate::index::{self, Filter};
-use crate::note::Note;
+use crate::task::Task;
 use crate::store::{Store, TRASH_DIR};
 
 fn stem(path: &Path) -> &str {
     path.file_stem().and_then(|s| s.to_str()).unwrap_or("")
 }
 
-/// Note index for a path, an id (`root/sub/stem`, `.md` tolerated) or a unique file stem.
+/// Task index for a path, an id (`root/sub/stem`, `.md` tolerated) or a unique file stem.
 pub(super) fn find(store: &Store, key: &str) -> Result<usize> {
-    find_in(store, &store.notes, key)
+    find_in(store, &store.tasks, key)
 }
 
 /// Like `find`, in the trash; the `.Trash/` component of the id may be omitted.
@@ -24,29 +24,29 @@ pub(super) fn find_trashed(store: &Store, key: &str) -> Result<usize> {
     find_in(store, &store.trash, key)
 }
 
-fn find_in(store: &Store, notes: &[Note], key: &str) -> Result<usize> {
+fn find_in(store: &Store, tasks: &[Task], key: &str) -> Result<usize> {
     if let Ok(p) = fs::canonicalize(key)
-        && let Some(i) = notes.iter().position(|n| n.path == p)
+        && let Some(i) = tasks.iter().position(|n| n.path == p)
     {
         return Ok(i);
     }
     let bare = key.trim_end_matches(".md");
     let trash_seg = format!("/{TRASH_DIR}/");
-    if let Some(i) = notes.iter().position(|n| {
-        let id = store.note_id(n);
+    if let Some(i) = tasks.iter().position(|n| {
+        let id = store.task_id(n);
         let plain = id.replacen(&trash_seg, "/", 1);
         id == key || id == bare || plain == key || plain == bare
     }) {
         return Ok(i);
     }
-    let by_stem: Vec<usize> = (0..notes.len())
-        .filter(|&i| stem(&notes[i].path) == bare)
+    let by_stem: Vec<usize> = (0..tasks.len())
+        .filter(|&i| stem(&tasks[i].path) == bare)
         .collect();
     match by_stem.as_slice() {
         [i] => Ok(*i),
-        [] => bail!("no note {key}"),
+        [] => bail!("no task {key}"),
         many => {
-            let ids: Vec<String> = many.iter().map(|&i| store.note_id(&notes[i])).collect();
+            let ids: Vec<String> = many.iter().map(|&i| store.task_id(&tasks[i])).collect();
             bail!("ambiguous: {}", ids.join(", "))
         }
     }
@@ -69,7 +69,7 @@ pub(super) fn find_folder(store: &Store, key: &str) -> Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("no folder {key}"))
 }
 
-/// Visible notes for `ls`/`search`: tag and folder filters, fuzzy `query`, best first.
+/// Visible tasks for `ls`/`search`: tag and folder filters, fuzzy `query`, best first.
 pub(super) fn list(
     store: &Store,
     query: &str,
@@ -81,10 +81,10 @@ pub(super) fn list(
         .map(|t| Filter::Tag(t.trim().trim_start_matches('#').to_lowercase()))
         .unwrap_or(Filter::All);
     let mut matcher = Matcher::new(nucleo_matcher::Config::DEFAULT);
-    let mut idx = index::visible(&store.notes, &filter, query, &mut matcher);
+    let mut idx = index::visible(&store.tasks, &filter, query, &mut matcher);
     if let Some(f) = folder {
         let dir = find_folder(store, f)?;
-        idx.retain(|&i| store.notes[i].path.starts_with(&dir));
+        idx.retain(|&i| store.tasks[i].path.starts_with(&dir));
     }
     if let Some(n) = limit {
         idx.truncate(n);
