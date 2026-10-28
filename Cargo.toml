@@ -1,0 +1,34 @@
+[[bin]]
+name = "todo-rs"
+path = "src/main.rs"
+
+[package]
+name = "todo-rs"
+version = "0.1.0"
+edition = "2024"
+description = "A lightweight, offline-first terminal task manager built in Rust. Features a clean hybrid CLI, mouse and keyboard navigation, folders, due dates and reminders, fast search, and effortless import/export. Simple, private, and fully local."
+license = "MIT"
+repository = "https://github.com/Jaiden-A836/todo-rs"
+keywords = ["todo", "tasks", "tui", "terminal", "ratatui"]
+categories = ["command-line-utilities"]
+rust-version = "1.98"
+
+[dependencies]
+anyhow = "1"
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+dirs = "7"
+edtui = { package = "edtui-tnotes", version = "0.11.7", path = "vendor/edtui", default-features = false, features = ["mouse-support", "arboard"] }
+notify = "8"
+nucleo-matcher = "0.3"
+ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+tui-markdown = { version = "0.3", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
