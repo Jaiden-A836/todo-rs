@@ -1,5 +1,6 @@
-//! Structured task form: one task (name, date, time, description) or a batch of names.
+//! Structured task form: one task or a batch of rows with the same fields.
 
+use chrono::Timelike;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
@@ -10,7 +11,24 @@ pub(crate) enum FormField {
     Name,
     Date,
     Time,
+    Priority,
+    Recur,
+    Status,
+    Folder,
     Description,
+}
+
+impl FormField {
+    fn is_typed_value(self) -> bool {
+        matches!(self, FormField::Date | FormField::Time)
+    }
+
+    fn is_choice(self) -> bool {
+        matches!(
+            self,
+            FormField::Priority | FormField::Recur | FormField::Status | FormField::Folder
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +37,9 @@ pub(crate) struct BatchRow {
     pub date: String,
     pub time: String,
     pub description: String,
+    pub priority: Option<task::Priority>,
+    pub recur: Option<task::Recur>,
+    pub done: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,12 +64,19 @@ pub(crate) struct TaskForm {
     pub id: String,
     pub completed_at: Option<i64>,
     pub created_at: Option<i64>,
+    pub folder: PathBuf,
+    pub folder_choices: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FormTarget {
     Field(FormField),
     Batch(usize, FormField),
+    /// Date/time/folder stepper; `delta` is days, minutes, or choice steps.
+    Nudge(FormField, isize),
+    /// Choice chip index (priority, recurrence, status).
+    Pick(FormField, u8),
+    Clear(FormField),
     Save,
     Cancel,
 }
@@ -63,6 +91,7 @@ impl TaskForm {
     fn blank(dir: PathBuf) -> Self {
         Self {
             existing: None,
+            folder: dir.clone(),
             dir,
             name: String::new(),
             date: String::new(),
@@ -80,6 +109,7 @@ impl TaskForm {
             id: String::new(),
             completed_at: None,
             created_at: None,
+            folder_choices: Vec::new(),
         }
     }
 }
@@ -91,6 +121,9 @@ impl BatchRow {
             date: String::new(),
             time: String::new(),
             description: String::new(),
+            priority: None,
+            recur: None,
+            done: false,
         }
     }
 
@@ -116,7 +149,7 @@ impl App {
             self.open_first_run();
             return;
         };
-        self.form = Some(TaskForm::blank(dir));
+        self.form = Some(self.with_folder_choices(TaskForm::blank(dir)));
         self.form_zones.clear();
         self.focus = Pane::Editor;
         self.overlay = Overlay::None;
@@ -161,7 +194,7 @@ impl App {
         form.id = task.id.clone();
         form.completed_at = task.completed_at;
         form.created_at = task.created_at;
-        self.form = Some(form);
+        self.form = Some(self.with_folder_choices(form));
         self.form_zones.clear();
         self.focus = Pane::Editor;
         self.search_active = false;
@@ -213,11 +246,11 @@ impl App {
                 true
             }
             KeyCode::Left => {
-                self.form_shift_cursor(-1);
+                self.form_nudge(self.form_step(-1));
                 true
             }
             KeyCode::Right => {
-                self.form_shift_cursor(1);
+                self.form_nudge(self.form_step(1));
                 true
             }
             KeyCode::Up if self.form.as_ref().is_some_and(|f| f.batch) => {
@@ -226,6 +259,14 @@ impl App {
             }
             KeyCode::Down if self.form.as_ref().is_some_and(|f| f.batch) => {
                 self.form_shift_row(1);
+                true
+            }
+            KeyCode::Up => {
+                self.form_nudge(self.form_step_vertical(1));
+                true
+            }
+            KeyCode::Down => {
+                self.form_nudge(self.form_step_vertical(-1));
                 true
             }
             KeyCode::Char(c)
@@ -285,6 +326,9 @@ impl App {
             }
             return;
         }
+        if form.field.is_choice() {
+            return;
+        }
         for c in text.chars() {
             if c == '\r' {
                 continue;
@@ -295,7 +339,7 @@ impl App {
                 }
                 continue;
             }
-            if c.is_control() {
+            if c.is_control() || !typed_char_ok(form.field, c) {
                 continue;
             }
             with_field(form, |text, cursor| insert_at(text, cursor, c));
@@ -317,6 +361,10 @@ impl App {
                 form.rows.insert(at, BatchRow::empty());
                 form.row = at;
                 form.cursor = 0;
+                return;
+            }
+            if form.field.is_choice() || form.field.is_typed_value() {
+                self.form_nudge(1);
             }
             return;
         }
@@ -324,7 +372,11 @@ impl App {
             with_field(form, |text, cursor| insert_at(text, cursor, '\n'));
             return;
         }
-        // Name, date, and time: Enter saves. A name alone is enough.
+        if form.field.is_choice() || form.field.is_typed_value() {
+            self.form_nudge(1);
+            return;
+        }
+        // Name: Enter saves. A name alone is enough.
         self.save_form();
     }
 
@@ -336,6 +388,23 @@ impl App {
             return;
         }
         form.error = None;
+        if form.field == FormField::Date && matches!(c, 't' | 'T') {
+            let today = chrono::Local::now().date_naive();
+            with_field(form, |text, cursor| {
+                *text = today.format("%Y-%m-%d").to_string();
+                *cursor = text.len();
+            });
+            return;
+        }
+        if form.field.is_choice() {
+            if c == ' ' {
+                self.form_nudge(1);
+            }
+            return;
+        }
+        if !typed_char_ok(form.field, c) {
+            return;
+        }
         with_field(form, |text, cursor| insert_at(text, cursor, c));
     }
 
@@ -344,14 +413,37 @@ impl App {
             return;
         };
         form.error = None;
-        with_field(form, |text, cursor| {
-            if *cursor == 0 {
-                return;
+        match form.field {
+            FormField::Priority if form.batch => {
+                if let Some(row) = form.rows.get_mut(form.row) {
+                    row.priority = None;
+                }
             }
-            let prev = prev_boundary(text, *cursor);
-            text.drain(prev..*cursor);
-            *cursor = prev;
-        });
+            FormField::Priority => form.priority = None,
+            FormField::Recur if form.batch => {
+                if let Some(row) = form.rows.get_mut(form.row) {
+                    row.recur = None;
+                }
+            }
+            FormField::Recur => form.recur = None,
+            FormField::Status if form.batch => {
+                if let Some(row) = form.rows.get_mut(form.row) {
+                    row.done = false;
+                }
+            }
+            FormField::Status => form.done = false,
+            FormField::Folder => {}
+            FormField::Date | FormField::Time | FormField::Name | FormField::Description => {
+                with_field(form, |text, cursor| {
+                    if *cursor == 0 {
+                        return;
+                    }
+                    let prev = prev_boundary(text, *cursor);
+                    text.drain(prev..*cursor);
+                    *cursor = prev;
+                });
+            }
+        }
     }
 
     fn form_delete(&mut self) {
@@ -359,6 +451,9 @@ impl App {
             return;
         };
         form.error = None;
+        if form.field.is_choice() {
+            return;
+        }
         with_field(form, |text, cursor| {
             if *cursor >= text.len() {
                 return;
@@ -368,16 +463,100 @@ impl App {
         });
     }
 
-    fn form_shift_cursor(&mut self, delta: isize) {
+    fn form_nudge(&mut self, delta: isize) {
         let Some(form) = self.form.as_mut() else {
             return;
         };
-        let text = current_text(form);
-        if delta < 0 {
-            form.cursor = prev_boundary(text, form.cursor);
-        } else {
-            form.cursor = next_boundary(text, form.cursor);
+        form.error = None;
+        if form.batch {
+            match form.field {
+                FormField::Name | FormField::Description => {
+                    let text = current_text(form);
+                    if delta < 0 {
+                        form.cursor = prev_boundary(text, form.cursor);
+                    } else {
+                        form.cursor = next_boundary(text, form.cursor);
+                    }
+                }
+                FormField::Date => {
+                    if let Some(row) = form.rows.get_mut(form.row) {
+                        nudge_date(&mut row.date, &mut form.cursor, delta);
+                    }
+                }
+                FormField::Time => {
+                    if let Some(row) = form.rows.get_mut(form.row) {
+                        nudge_time(&mut row.time, &mut form.cursor, delta);
+                    }
+                }
+                FormField::Priority => {
+                    if let Some(row) = form.rows.get_mut(form.row) {
+                        row.priority = cycle_priority(row.priority, delta);
+                    }
+                }
+                FormField::Recur => {
+                    if let Some(row) = form.rows.get_mut(form.row) {
+                        row.recur = cycle_recur(row.recur, delta);
+                    }
+                }
+                FormField::Status => {
+                    if let Some(row) = form.rows.get_mut(form.row) {
+                        row.done = !row.done;
+                    }
+                }
+                FormField::Folder => cycle_folder(form, delta),
+            }
+            return;
         }
+        match form.field {
+            FormField::Name | FormField::Description => {
+                let text = current_text(form);
+                if delta < 0 {
+                    form.cursor = prev_boundary(text, form.cursor);
+                } else {
+                    form.cursor = next_boundary(text, form.cursor);
+                }
+            }
+            FormField::Date => nudge_date(&mut form.date, &mut form.cursor, delta),
+            FormField::Time => nudge_time(&mut form.time, &mut form.cursor, delta),
+            FormField::Priority => {
+                form.priority = cycle_priority(form.priority, delta);
+            }
+            FormField::Recur => {
+                form.recur = cycle_recur(form.recur, delta);
+            }
+            FormField::Status => {
+                form.done = !form.done;
+            }
+            FormField::Folder => cycle_folder(form, delta),
+        }
+    }
+
+    fn form_step(&self, sign: isize) -> isize {
+        match self.form.as_ref().map(|f| f.field) {
+            Some(FormField::Time) => sign * 15,
+            _ => sign,
+        }
+    }
+
+    fn form_step_vertical(&self, sign: isize) -> isize {
+        match self.form.as_ref().map(|f| f.field) {
+            Some(FormField::Date) => sign * 30,
+            Some(FormField::Time) => sign * 60,
+            _ => sign,
+        }
+    }
+
+    fn with_folder_choices(&self, mut form: TaskForm) -> TaskForm {
+        let mut dirs: Vec<PathBuf> = self.store.roots.iter().map(|r| r.dir.clone()).collect();
+        dirs.extend(self.store.folders.iter().cloned());
+        dirs.sort();
+        dirs.dedup();
+        if !dirs.iter().any(|d| d == &form.dir) {
+            dirs.insert(0, form.dir.clone());
+        }
+        form.folder = form.dir.clone();
+        form.folder_choices = dirs;
+        form
     }
 
     fn form_shift_row(&mut self, delta: isize) {
@@ -398,10 +577,14 @@ impl App {
             return;
         };
         if form.batch {
-            const FIELDS: [FormField; 4] = [
+            const FIELDS: [FormField; 8] = [
                 FormField::Name,
                 FormField::Date,
                 FormField::Time,
+                FormField::Priority,
+                FormField::Recur,
+                FormField::Status,
+                FormField::Folder,
                 FormField::Description,
             ];
             let i = FIELDS.iter().position(|f| *f == form.field).unwrap_or(0) as isize;
@@ -424,10 +607,14 @@ impl App {
             form.row = row as usize;
             form.field = FIELDS[i as usize];
         } else {
-            const FIELDS: [FormField; 4] = [
+            const FIELDS: [FormField; 8] = [
                 FormField::Name,
                 FormField::Date,
                 FormField::Time,
+                FormField::Priority,
+                FormField::Recur,
+                FormField::Status,
+                FormField::Folder,
                 FormField::Description,
             ];
             let i = FIELDS.iter().position(|f| *f == form.field).unwrap_or(0) as isize;
@@ -436,6 +623,20 @@ impl App {
             form.field = FIELDS[i];
         }
         form.cursor = current_text(form).len();
+    }
+
+    /// Click on the task card or form. Opens the form when the card is showing.
+    pub(super) fn card_click(&mut self, target: FormTarget) {
+        if self.form.is_none() {
+            if self.filter == Filter::Trash {
+                return;
+            }
+            let Some(path) = self.current_task().map(|t| t.path.clone()) else {
+                return;
+            };
+            self.open_form_for_path(path);
+        }
+        self.form_click(target);
     }
 
     pub(super) fn form_click(&mut self, target: FormTarget) {
@@ -453,6 +654,29 @@ impl App {
                     form.batch = true;
                     form.row = row.min(form.rows.len().saturating_sub(1));
                     form.field = field;
+                    form.cursor = current_text(form).len();
+                }
+            }
+            FormTarget::Nudge(field, delta) => {
+                if let Some(form) = &mut self.form {
+                    form.field = field;
+                }
+                let step = match field {
+                    FormField::Time if delta.abs() == 1 => delta * 15,
+                    _ => delta,
+                };
+                self.form_nudge(step);
+            }
+            FormTarget::Pick(field, i) => {
+                if let Some(form) = &mut self.form {
+                    form.field = field;
+                    apply_pick(form, field, i);
+                }
+            }
+            FormTarget::Clear(field) => {
+                if let Some(form) = &mut self.form {
+                    form.field = field;
+                    apply_clear(form, field);
                     form.cursor = current_text(form).len();
                 }
             }
@@ -491,6 +715,11 @@ impl App {
                 return;
             }
         };
+        if time.is_some() && due.is_none() {
+            self.form_error("a time requires a due date");
+            return;
+        }
+        let dest = form.folder.clone();
         let mut meta = task::Meta {
             due,
             time,
@@ -522,6 +751,12 @@ impl App {
         };
         match result {
             Ok((SaveOutcome::Saved, idx)) => {
+                if self.store.tasks[idx].path.parent() != Some(dest.as_path())
+                    && let Err(e) = self.store.move_task(idx, &dest)
+                {
+                    self.form_error(format!("{e}"));
+                    return;
+                }
                 let path = self.store.tasks[idx].path.clone();
                 self.form = None;
                 self.form_zones.clear();
@@ -548,6 +783,9 @@ impl App {
                 && row.date.trim().is_empty()
                 && row.time.trim().is_empty()
                 && row.description.trim().is_empty()
+                && row.priority.is_none()
+                && row.recur.is_none()
+                && !row.done
             {
                 continue;
             }
@@ -569,11 +807,18 @@ impl App {
                     return;
                 }
             };
+            if time.is_some() && due.is_none() {
+                self.form_error(format!("row {}: a time requires a due date", i + 1));
+                return;
+            }
             built.push((
                 row.name.trim().to_string(),
                 due,
                 time,
                 row.description.clone(),
+                row.priority,
+                row.recur,
+                row.done,
             ));
         }
         if built.is_empty() {
@@ -581,18 +826,31 @@ impl App {
             return;
         }
         let n = built.len();
+        let dest = form.folder.clone();
         let mut created = Vec::new();
-        for (name, due, time, description) in built {
+        for (name, due, time, description, priority, recur, done) in built {
             let meta = task::Meta {
                 due,
                 time,
+                priority,
+                done,
+                recur,
                 id: task::new_id(),
                 created_at: Some(chrono::Utc::now().timestamp()),
-                ..task::Meta::default()
+                completed_at: done.then(|| chrono::Utc::now().timestamp()),
             };
             let text = task::compose(&meta, &task::body_from(&name, &description));
             match self.store.create(&form.dir, &text) {
-                Ok(idx) => created.push(self.store.tasks[idx].path.clone()),
+                Ok(idx) => {
+                    if self.store.tasks[idx].path.parent() != Some(dest.as_path())
+                        && let Err(e) = self.store.move_task(idx, &dest)
+                    {
+                        self.rollback_created(&created);
+                        self.form_error(format!("{e}"));
+                        return;
+                    }
+                    created.push(self.store.tasks[idx].path.clone());
+                }
                 Err(e) => {
                     self.rollback_created(&created);
                     self.form_error(format!("create failed ({e}); batch was not kept"));
@@ -647,6 +905,9 @@ fn with_field(form: &mut TaskForm, f: impl FnOnce(&mut String, &mut usize)) {
             FormField::Date => &mut line.date,
             FormField::Time => &mut line.time,
             FormField::Description => &mut line.description,
+            FormField::Priority | FormField::Recur | FormField::Status | FormField::Folder => {
+                return;
+            }
         }
     } else {
         match *field {
@@ -654,6 +915,9 @@ fn with_field(form: &mut TaskForm, f: impl FnOnce(&mut String, &mut usize)) {
             FormField::Date => date,
             FormField::Time => time,
             FormField::Description => description,
+            FormField::Priority | FormField::Recur | FormField::Status | FormField::Folder => {
+                return;
+            }
         }
     };
     f(text, cursor);
@@ -669,6 +933,7 @@ fn current_text(form: &TaskForm) -> &str {
             FormField::Date => &row.date,
             FormField::Time => &row.time,
             FormField::Description => &row.description,
+            FormField::Priority | FormField::Recur | FormField::Status | FormField::Folder => "",
         }
     } else {
         match form.field {
@@ -676,6 +941,7 @@ fn current_text(form: &TaskForm) -> &str {
             FormField::Date => &form.date,
             FormField::Time => &form.time,
             FormField::Description => &form.description,
+            FormField::Priority | FormField::Recur | FormField::Status | FormField::Folder => "",
         }
     }
 }
@@ -781,11 +1047,43 @@ impl App {
                 s.drain(prev..*c);
                 *c = prev;
             }),
+            KeyCode::Left => self.batch_nudge(-1),
+            KeyCode::Right => self.batch_nudge(1),
+            KeyCode::Up => self.batch_nudge(if edit.field == 0 { 30 } else { 60 }),
+            KeyCode::Down => self.batch_nudge(if edit.field == 0 { -30 } else { -60 }),
+            KeyCode::Char('t' | 'T') if !ctrl && !alt && edit.field == 0 => {
+                let today = chrono::Local::now().date_naive();
+                self.batch_edit_edit(|s, c| {
+                    *s = today.format("%Y-%m-%d").to_string();
+                    *c = s.len();
+                });
+            }
             KeyCode::Char(c) if !ctrl && !alt && !c.is_control() => {
-                self.batch_edit_edit(|s, cur| insert_at(s, cur, c))
+                let field = if edit.field == 0 {
+                    FormField::Date
+                } else {
+                    FormField::Time
+                };
+                if typed_char_ok(field, c) {
+                    self.batch_edit_edit(|s, cur| insert_at(s, cur, c));
+                }
             }
             _ => {}
         }
+    }
+
+    fn batch_nudge(&mut self, delta: isize) {
+        let Overlay::Batch(mut edit) = self.overlay.clone() else {
+            return;
+        };
+        edit.error = None;
+        if edit.field == 0 {
+            nudge_date(&mut edit.date, &mut edit.date_cur, delta);
+        } else {
+            let minutes = if delta.abs() == 1 { delta * 15 } else { delta };
+            nudge_time(&mut edit.time, &mut edit.time_cur, minutes);
+        }
+        self.overlay = Overlay::Batch(edit);
     }
 
     fn batch_edit_edit(&mut self, f: impl FnOnce(&mut String, &mut usize)) {
@@ -837,12 +1135,24 @@ impl App {
             self.batch_edit_error("type a date or time, or alt+d / alt+t to clear");
             return;
         }
+        if time.flatten().is_some() && date == Some(None) {
+            self.batch_edit_error("a time requires a due date");
+            return;
+        }
         let targets = edit.targets.clone();
         let n = targets.len();
         for path in &targets {
             let Some(idx) = self.store.tasks.iter().position(|t| &t.path == path) else {
                 continue;
             };
+            if time.flatten().is_some() {
+                let has_due = date.flatten().is_some_and(|_| true)
+                    || (date.is_none() && self.store.tasks[idx].due.is_some());
+                if !has_due {
+                    self.batch_edit_error("a time requires a due date");
+                    return;
+                }
+            }
             if let Err(e) = self.store.set_meta(idx, |m| {
                 if let Some(d) = date {
                     m.due = d;
@@ -868,6 +1178,161 @@ impl App {
     }
 }
 
+fn cycle_folder(form: &mut TaskForm, delta: isize) {
+    let idx = form
+        .folder_choices
+        .iter()
+        .position(|c| c == &form.folder)
+        .unwrap_or(0);
+    let n = form.folder_choices.len();
+    if n == 0 {
+        return;
+    }
+    let next = (idx as isize + delta.signum()).rem_euclid(n as isize) as usize;
+    form.folder = form.folder_choices[next].clone();
+    form.dir = form.folder.clone();
+}
+
+fn apply_pick(form: &mut TaskForm, field: FormField, i: u8) {
+    match field {
+        FormField::Priority => {
+            const OPTS: [Option<task::Priority>; 4] = [
+                None,
+                Some(task::Priority::Low),
+                Some(task::Priority::Medium),
+                Some(task::Priority::High),
+            ];
+            let Some(v) = OPTS.get(i as usize).copied() else {
+                return;
+            };
+            if form.batch {
+                if let Some(row) = form.rows.get_mut(form.row) {
+                    row.priority = v;
+                }
+            } else {
+                form.priority = v;
+            }
+        }
+        FormField::Recur => {
+            const OPTS: [Option<task::Recur>; 4] = [
+                None,
+                Some(task::Recur::Daily),
+                Some(task::Recur::Weekly),
+                Some(task::Recur::Monthly),
+            ];
+            let Some(v) = OPTS.get(i as usize).copied() else {
+                return;
+            };
+            if form.batch {
+                if let Some(row) = form.rows.get_mut(form.row) {
+                    row.recur = v;
+                }
+            } else {
+                form.recur = v;
+            }
+        }
+        FormField::Status => {
+            let done = i != 0;
+            if form.batch {
+                if let Some(row) = form.rows.get_mut(form.row) {
+                    row.done = done;
+                }
+            } else {
+                form.done = done;
+            }
+        }
+        FormField::Folder => {
+            if let Some(dir) = form.folder_choices.get(i as usize) {
+                form.folder = dir.clone();
+                form.dir = form.folder.clone();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_clear(form: &mut TaskForm, field: FormField) {
+    if form.batch {
+        let Some(row) = form.rows.get_mut(form.row) else {
+            return;
+        };
+        match field {
+            FormField::Date => row.date.clear(),
+            FormField::Time => row.time.clear(),
+            FormField::Priority => row.priority = None,
+            FormField::Recur => row.recur = None,
+            FormField::Status => row.done = false,
+            _ => {}
+        }
+        return;
+    }
+    match field {
+        FormField::Date => form.date.clear(),
+        FormField::Time => form.time.clear(),
+        FormField::Priority => form.priority = None,
+        FormField::Recur => form.recur = None,
+        FormField::Status => form.done = false,
+        _ => {}
+    }
+}
+
+fn typed_char_ok(field: FormField, c: char) -> bool {
+    match field {
+        FormField::Name | FormField::Description => true,
+        FormField::Date => c.is_ascii_alphanumeric() || c == '-' || c == ' ',
+        FormField::Time => c.is_ascii_digit() || c == ':',
+        FormField::Priority | FormField::Recur | FormField::Status | FormField::Folder => false,
+    }
+}
+
+fn nudge_date(text: &mut String, cursor: &mut usize, days: isize) {
+    let today = chrono::Local::now().date_naive();
+    let current = task::parse_relaxed_date(text, today).unwrap_or(today);
+    let next = current + chrono::Duration::days(days as i64);
+    *text = next.format("%Y-%m-%d").to_string();
+    *cursor = text.len();
+}
+
+fn nudge_time(text: &mut String, cursor: &mut usize, minutes: isize) {
+    let current =
+        task::parse_time(text).unwrap_or(chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+    let mins = current.num_seconds_from_midnight() as i64 / 60 + minutes as i64;
+    let mins = mins.rem_euclid(24 * 60) as u32;
+    let next = chrono::NaiveTime::from_hms_opt(mins / 60, mins % 60, 0).unwrap();
+    *text = next.format("%H:%M").to_string();
+    *cursor = text.len();
+}
+
+fn cycle_priority(current: Option<task::Priority>, delta: isize) -> Option<task::Priority> {
+    const OPTS: [Option<task::Priority>; 4] = [
+        None,
+        Some(task::Priority::Low),
+        Some(task::Priority::Medium),
+        Some(task::Priority::High),
+    ];
+    cycle_opt(&OPTS, current, delta)
+}
+
+fn cycle_recur(current: Option<task::Recur>, delta: isize) -> Option<task::Recur> {
+    const OPTS: [Option<task::Recur>; 4] = [
+        None,
+        Some(task::Recur::Daily),
+        Some(task::Recur::Weekly),
+        Some(task::Recur::Monthly),
+    ];
+    cycle_opt(&OPTS, current, delta)
+}
+
+fn cycle_opt<T: Copy + PartialEq>(
+    opts: &[Option<T>],
+    current: Option<T>,
+    delta: isize,
+) -> Option<T> {
+    let i = opts.iter().position(|o| *o == current).unwrap_or(0) as isize;
+    let n = opts.len() as isize;
+    opts[(i + delta.signum()).rem_euclid(n) as usize]
+}
+
 fn parse_optional_date(s: &str) -> Result<Option<chrono::NaiveDate>, String> {
     let s = s.trim();
     if s.is_empty() {
@@ -875,7 +1340,9 @@ fn parse_optional_date(s: &str) -> Result<Option<chrono::NaiveDate>, String> {
     }
     task::parse_relaxed_date(s, chrono::Local::now().date_naive())
         .map(Some)
-        .ok_or_else(|| format!("invalid date {s:?}"))
+        .ok_or_else(|| {
+            format!("invalid date {s:?} (use YYYY-MM-DD, today, tomorrow, or a weekday)")
+        })
 }
 
 fn parse_optional_time(s: &str) -> Result<Option<chrono::NaiveTime>, String> {
@@ -885,5 +1352,37 @@ fn parse_optional_time(s: &str) -> Result<Option<chrono::NaiveTime>, String> {
     }
     task::parse_time(s)
         .map(Some)
-        .ok_or_else(|| format!("invalid time {s:?}"))
+        .ok_or_else(|| format!("invalid time {s:?} (use HH:MM)"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_and_time_steppers_wrap() {
+        let mut date = "2026-01-31".into();
+        let mut cur = 0;
+        nudge_date(&mut date, &mut cur, 1);
+        assert_eq!(date, "2026-02-01");
+        let mut time = "23:50".into();
+        nudge_time(&mut time, &mut cur, 15);
+        assert_eq!(time, "00:05");
+    }
+
+    #[test]
+    fn priority_cycles_through_none() {
+        assert_eq!(cycle_priority(None, 1), Some(task::Priority::Low));
+        assert_eq!(cycle_priority(Some(task::Priority::High), 1), None);
+        assert_eq!(cycle_recur(None, 1), Some(task::Recur::Daily));
+    }
+
+    #[test]
+    fn typed_chars_match_field() {
+        assert!(typed_char_ok(FormField::Date, '2'));
+        assert!(typed_char_ok(FormField::Date, 't'));
+        assert!(!typed_char_ok(FormField::Time, 'x'));
+        assert!(typed_char_ok(FormField::Time, ':'));
+        assert!(!typed_char_ok(FormField::Priority, 'h'));
+    }
 }

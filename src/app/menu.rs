@@ -2,6 +2,13 @@
 
 use super::*;
 
+pub(super) fn clipboard_text() -> Option<String> {
+    arboard::Clipboard::new()
+        .and_then(|mut c| c.get_text())
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuAction {
     OpenPinned(PathBuf),
@@ -346,16 +353,23 @@ impl App {
         }
     }
 
-    /// OSC 52: hand the text to the terminal's clipboard (works through tmux/ssh).
+    /// Copy text to the system clipboard (arboard), with OSC 52 as a fallback for remote terminals.
     pub(super) fn copy_to_clipboard(&mut self, text: &str) {
+        if arboard::Clipboard::new()
+            .and_then(|mut c| c.set_text(text.to_string()))
+            .is_ok()
+        {
+            self.set_status(StatusKind::Info, "copied".into());
+            return;
+        }
         use std::io::Write;
         let encoded = base64(text.as_bytes());
         let mut out = std::io::stdout();
-        let res = out
+        match out
             .write_all(format!("\x1b]52;c;{encoded}\x07").as_bytes())
-            .and_then(|()| out.flush());
-        match res {
-            Ok(()) => self.set_status(StatusKind::Info, "path copied".into()),
+            .and_then(|()| out.flush())
+        {
+            Ok(()) => self.set_status(StatusKind::Info, "copied".into()),
             Err(e) => self.fail("copy", e),
         }
     }

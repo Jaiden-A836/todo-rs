@@ -14,7 +14,7 @@ impl App {
             let Some((task, _)) = self.task_by_path(&path) else {
                 return;
             };
-            let text = task.text.clone();
+            let text = task.body().to_string();
             let tab = Tab {
                 path,
                 editor: self.new_editor(&text),
@@ -44,7 +44,7 @@ impl App {
         let Some((task, in_trash)) = self.task_by_path(&path) else {
             return false;
         };
-        let text = task.text.clone();
+        let text = task.body().to_string();
         let editor = self.new_editor(&text);
         self.tabs.push(Tab {
             path,
@@ -109,11 +109,11 @@ impl App {
             return;
         }
         let path = tab.path.clone();
-        let text = tab.editor.lines.to_string();
+        let body = tab.editor.lines.to_string();
         let Some(idx) = self.store.tasks.iter().position(|n| n.path == path) else {
             // The task vanished from the store (folder moved/removed externally) while the
             // tab held edits: write them back rather than dropping them.
-            match self.store.create_at(&path, &text) {
+            match self.store.create_at(&path, &body) {
                 Ok(_) => {
                     self.tabs[i].dirty = false;
                     self.set_status(
@@ -129,6 +129,7 @@ impl App {
             }
             return;
         };
+        let text = self.store.tasks[idx].with_body(&body);
         if text == self.store.tasks[idx].text {
             self.tabs[i].dirty = false;
             return;
@@ -147,7 +148,7 @@ impl App {
                 );
                 let external = self
                     .task_by_path(&path)
-                    .map(|(n, _)| n.text.clone())
+                    .map(|(n, _)| n.body().to_string())
                     .unwrap_or_default();
                 self.tabs[i].editor = self.new_editor(&external);
                 self.refresh();
@@ -172,7 +173,7 @@ impl App {
         };
         if !self.tabs[i].dirty {
             let text = self.tabs[i].editor.lines.to_string();
-            let unchanged = self.tab_task(i).is_some_and(|n| n.text == text);
+            let unchanged = self.tab_task(i).is_some_and(|n| n.body() == text);
             if unchanged {
                 return;
             }

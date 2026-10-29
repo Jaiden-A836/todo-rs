@@ -55,8 +55,19 @@ fn task_out(store: &Store, i: usize, with_text: bool) -> TaskOut {
         created: rfc3339(n.created),
         modified: rfc3339(n.modified),
         preview: n.preview(),
-        text: with_text.then(|| n.text.clone()),
+        text: with_text.then(|| n.body().to_string()),
     }
+}
+
+/// Structured `cat` text: path-id is the CLI identifier, never the internal hex id.
+pub(super) fn format_listed(store: &Store, i: usize) -> String {
+    let n = &store.tasks[i];
+    let folder = n
+        .path
+        .parent()
+        .map(|p| store.folder_label(p))
+        .unwrap_or_default();
+    crate::task::format_task(n, &folder)
 }
 
 pub(super) fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {

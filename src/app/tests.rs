@@ -1,6 +1,6 @@
 //! Headless behaviour tests: drive `App` through `on_key`/`on_external` with a temp vault.
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::time::SystemTime;
 
@@ -10,6 +10,7 @@ use super::*;
 use crate::config::{Appearance, Config, Editor};
 use crate::store::Store;
 use crate::ui::theme::Palette;
+use std::collections::BTreeMap;
 
 /// Temp vault + app. The `Sender` keeps the watch channel open; drop order is irrelevant.
 pub(super) struct Fixture {
@@ -26,6 +27,7 @@ pub(super) fn config(dir: &Path) -> Config {
         path: None,
         appearance: Appearance::default(),
         editor: Editor::default(),
+        keys: BTreeMap::new(),
         theme: Palette::default(),
     }
 }
@@ -495,6 +497,22 @@ fn paste_creates_one_task_per_line_and_esc_discards() {
 }
 
 #[test]
+fn batch_form_sets_priority_on_the_current_row() {
+    let mut f = fixture(&[]);
+    let app = &mut f.app;
+    app.on_key(key(KeyCode::Char('B')));
+    app.form_paste("One\nTwo\n".into());
+    app.form.as_mut().unwrap().row = 0;
+    app.form_click(form::FormTarget::Pick(form::FormField::Priority, 3));
+    app.on_key(ctrl('s'));
+    let one = app.store.tasks.iter().find(|t| t.title == "One").unwrap();
+    let two = app.store.tasks.iter().find(|t| t.title == "Two").unwrap();
+    assert_eq!(one.priority, Some(crate::task::Priority::High));
+    assert_eq!(two.priority, None);
+    assert!(!one.id.is_empty());
+}
+
+#[test]
 fn selection_completes_and_date_edit_leaves_names() {
     let mut f = fixture(&[
         ("a.md", "# Alpha\n\nkeep a\n"),
@@ -626,4 +644,148 @@ fn dragging_the_separator_resizes_the_sidebar() {
     // Clicks off the separator do not start a drag.
     app.on_mouse(ev(MouseEventKind::Down(MouseButton::Left), 60));
     assert!(app.sidebar_drag.is_none());
+}
+
+#[test]
+fn ctrl_c_copies_and_does_not_quit() {
+    let mut f = fixture(&[("a.md", "# A\n")]);
+    let app = &mut f.app;
+    app.focus = Pane::List;
+    app.on_key(ctrl('c'));
+    assert!(!app.quit);
+    app.on_key(ctrl('q'));
+    assert!(app.quit);
+}
+
+fn screen(term: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
+    let buf = term.backend().buffer();
+    let mut out = String::new();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            out.push_str(buf[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn task_view_hides_internal_id_and_form_preserves_it() {
+    let id = "abc123deadbeef";
+    let text = format!(
+        "+++\nid = \"{id}\"\ndue = \"2026-11-02\"\npriority = \"high\"\n+++\n\n# Secret\n\nbody\n"
+    );
+    let mut f = fixture(&[("a.md", &text)]);
+    let app = &mut f.app;
+    app.select_list(0);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 24)).unwrap();
+    term.draw(|fr| app.hits = crate::ui::draw(fr, app)).unwrap();
+    let shown = screen(&term);
+    assert!(!shown.contains(id), "{shown}");
+    assert!(shown.contains("Secret"), "{shown}");
+    assert!(shown.contains("priority"), "{shown}");
+    assert!(shown.contains("high"), "{shown}");
+    app.focus = Pane::List;
+    app.on_key(key(KeyCode::Enter));
+    let form = app.form.as_ref().unwrap();
+    assert_eq!(form.id, id);
+    assert_eq!(form.name, "Secret");
+    assert!(!form.description.contains(id));
+    app.on_key(key(KeyCode::Tab));
+    app.on_key(key(KeyCode::Tab));
+    app.on_key(key(KeyCode::Tab));
+    assert_eq!(app.form.as_ref().unwrap().field, form::FormField::Priority);
+    app.on_key(key(KeyCode::Right));
+    assert_eq!(app.form.as_ref().unwrap().priority, None);
+    app.on_key(key(KeyCode::Right));
+    assert_eq!(
+        app.form.as_ref().unwrap().priority,
+        Some(crate::task::Priority::Low)
+    );
+    app.on_key(ctrl('s'));
+    assert!(app.form.is_none());
+    assert_eq!(app.store.tasks[0].id, id);
+    assert_eq!(
+        app.store.tasks[0].priority,
+        Some(crate::task::Priority::Low)
+    );
+    assert_eq!(app.store.tasks[0].title, "Secret");
+}
+
+#[test]
+fn source_editor_loads_body_without_internal_id() {
+    let id = "abc123deadbeef";
+    let text = format!("+++\nid = \"{id}\"\n+++\n\n# Secret\n\nbody\n");
+    let mut f = fixture(&[("a.md", &text)]);
+    let app = &mut f.app;
+    open_pinned(app, "a.md");
+    assert!(!line(app, 0).contains(id));
+    assert_eq!(line(app, 0), "# Secret");
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 24)).unwrap();
+    term.draw(|fr| app.hits = crate::ui::draw(fr, app)).unwrap();
+    let shown = screen(&term);
+    assert!(!shown.contains(id), "{shown}");
+}
+
+#[test]
+fn form_rejects_invalid_date_and_time_without_date() {
+    let mut f = fixture(&[("a.md", "# Keep\n")]);
+    let app = &mut f.app;
+    app.focus = Pane::List;
+    app.select_list(0);
+    app.on_key(key(KeyCode::Enter));
+    app.on_key(key(KeyCode::Tab));
+    type_str(app, "not-a-date");
+    app.on_key(ctrl('s'));
+    assert!(
+        app.form
+            .as_ref()
+            .unwrap()
+            .error
+            .as_ref()
+            .is_some_and(|e| e.contains("invalid date")),
+        "{:?}",
+        app.form.as_ref().unwrap().error
+    );
+    assert!(app.store.tasks[0].due.is_none());
+    app.form.as_mut().unwrap().date.clear();
+    app.form.as_mut().unwrap().field = form::FormField::Time;
+    app.form.as_mut().unwrap().time = "19:30".into();
+    app.on_key(ctrl('s'));
+    assert!(
+        app.form
+            .as_ref()
+            .unwrap()
+            .error
+            .as_ref()
+            .is_some_and(|e| e.contains("requires a due date")),
+        "{:?}",
+        app.form.as_ref().unwrap().error
+    );
+    assert_eq!(app.store.tasks[0].title, "Keep");
+}
+
+#[test]
+fn dest_allowed_rejects_the_same_folder() {
+    let file = PathBuf::from("/tmp/tasks/a.md");
+    let folder = PathBuf::from("/tmp/tasks");
+    assert!(!dest_allowed(std::slice::from_ref(&file), &folder));
+    assert!(dest_allowed(
+        std::slice::from_ref(&file),
+        Path::new("/tmp/other")
+    ));
+}
+
+#[test]
+fn dropping_a_task_on_a_folder_moves_it() {
+    let mut f = fixture(&[("a.md", "# A\n")]);
+    let dest = f.dir.join("work");
+    fs::create_dir_all(&dest).unwrap();
+    f.app.store = Store::load(std::slice::from_ref(&f.dir)).unwrap();
+    f.app.refresh();
+    let src = task_path(&f.app, "a.md");
+    f.app.begin_drag_for_test(src.clone());
+    f.app.finish_drop_for_test(dest.clone());
+    assert!(dest.join("a.md").exists());
+    assert!(!src.exists());
 }

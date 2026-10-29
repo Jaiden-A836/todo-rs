@@ -279,6 +279,7 @@ impl Store {
 
     /// Save `new_text` into task `idx`. Never overwrites a file that changed on disk since load.
     pub fn save(&mut self, idx: usize, new_text: &str) -> Result<SaveOutcome> {
+        task::validate_task_text(new_text)?;
         let task = &self.tasks[idx];
         let root = task.root;
         let dir = task
@@ -325,6 +326,7 @@ impl Store {
 
     /// Create a templated task in `dir` (must be inside a root), insert at index 0.
     pub fn create(&mut self, dir: &Path, template: &str) -> Result<usize> {
+        task::validate_task_text(template)?;
         let root = self.root_of(dir).context("folder is not inside a root")?;
         let target = free_path(dir, &slug_of(&task::title_of_text(template)), None);
         write_atomic(&target, template)?;
@@ -334,6 +336,7 @@ impl Store {
 
     /// Write `text` to exactly `path` (re-creating an externally deleted task), insert at index 0.
     pub fn create_at(&mut self, path: &Path, text: &str) -> Result<usize> {
+        task::validate_task_text(text)?;
         let root = self.root_of(path).context("path is not inside a root")?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;

@@ -40,7 +40,10 @@ description, recurrence) is optional and can be added later or never at all.
 - **Complete / reopen**: select a task in the list and press `space`, or click its
   `[ ]`/`[x]` checkbox. A task with a recurrence instead advances its due date and stays
   open, so it comes back for the next cycle.
-- **Edit**: `enter` or `l` on a selected task opens it in the editor pane.
+- **View / edit**: selecting a task shows its fields (name, date, time, priority,
+  status, folder, notes). `enter` or `l` edits them with date steppers, choice
+  chips, and text fields. Internal file ids stay hidden. `esc` cancels; `ctrl+s`
+  or **save** writes.
 - **Delete**: `d` moves a task to `.Trash`; `u` undoes that within a few seconds; `r`
   restores a trashed task.
 - **Organize**: folders under each root are categories — `N`/`R`/`D` on the folder tree
@@ -65,8 +68,9 @@ recur = "weekly"
 Front porch too.
 ```
 
-You can type this directly in the editor, or set it from the command line (see below).
-Every field is independent and optional; a task with none of them is just its title.
+The TUI sets these through the task form, not by editing that block as text. The
+CLI flags (`--due`, `--time`, `--priority`, `--recur`) write the same fields.
+Invalid values are rejected. Every field is independent and optional.
 
 ### Sidebar views
 
@@ -92,7 +96,8 @@ due date. A task in a folder still appears in Today when it is due today.
 | `tab` / `shift+tab` | Next / previous pane |
 | `F2` | Settings |
 | `F1` or `?` | Help |
-| `ctrl+q` / `ctrl+c` | Quit |
+| `ctrl+c` / `ctrl+x` / `ctrl+v` | Copy / cut / paste |
+| `ctrl+q` or `q` (list/tree) | Quit |
 
 **Task list**: `j`/`k` move, `enter`/`l` edit the structured fields, `space`
 complete/reopen, `v` select, `V` select all visible, `J`/`K` extend the selection,
@@ -103,14 +108,17 @@ clear them), `/` search, `d` trash (asks first), `u` undo,
 **Folder tree**: `enter` filter, `space` fold, `N`/`R`/`D` new/rename/delete folder,
 `h`/`l` move between tree and list.
 
-**Task form**: `tab` / `shift+tab` move between name, date, time, and description.
-`enter` saves from name, date, or time (a name alone is enough) and inserts a newline
-in the description. `ctrl+enter` saves from any field. `esc` cancels. In a batch,
-`enter` adds a row and `ctrl+enter` creates every nonempty row. Invalid dates and
-times are reported and nothing is written.
+**Task form**: `tab` / `shift+tab` move between name, date, time, priority, repeats,
+status, folder, and notes. `←`/`→` (or click `‹` `›` / chips) change date, time,
+priority, status, and folder. `enter` saves from the name field and inserts a newline
+in notes. `ctrl+s` / `ctrl+enter` save from any field; `esc` or **cancel** discards.
+In a batch, each row has the same fields; `enter` on the name adds a row and
+`ctrl+enter` creates every nonempty row. Invalid dates, times, and combinations
+(a time with no date) are reported and nothing is written.
 
 Mouse: click to select, double-click to pin and edit, right-click for a context menu,
-drag to select text (copied on release) or to resize the sidebar.
+drag to select text (copied on release), drag a task onto a folder to move it, or drag
+the sidebar separator to resize. `ctrl+c` copies; it does not quit.
 
 ## CLI
 
@@ -127,6 +135,7 @@ todo-rs search milk --folder groceries
 todo-rs done water-plants
 todo-rs reopen water-plants
 todo-rs cat water-plants
+todo-rs cat water-plants --raw                             # on-disk file
 todo-rs write water-plants --stdin < edited.md
 todo-rs append water-plants "- [ ] buy fertilizer"
 todo-rs trash water-plants
@@ -158,7 +167,8 @@ and a concurrent edit becomes a conflict copy rather than lost data.
 - Config: `config.toml` under your OS config directory (e.g.
   `~/.config/todo-rs/config.toml` on Linux, `~/Library/Application Support/todo-rs` on
   macOS) — root folders, appearance, editor and theme settings. Open it from the app
-  with `F2`.
+  with `F2`. Optional `[keys]` overrides (for example `quit = "ctrl+q"`) replace
+  default chords.
 - Session state (open tabs, filters, sort, fold state): `state.toml` under your OS
   state/data directory.
 - `[theme]` in `config.toml` overrides any of the "Industrial Forge" palette's colors

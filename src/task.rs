@@ -241,6 +241,42 @@ fn split_frontmatter(text: &str) -> (Meta, &str) {
     (Meta::from_raw(&raw), body)
 }
 
+/// Reject unusable frontmatter before a write. Loading stays lenient so older files still open.
+pub fn validate_task_text(text: &str) -> anyhow::Result<()> {
+    let Some(rest) = text.strip_prefix("+++\n") else {
+        return Ok(());
+    };
+    let Some(idx) = rest.find("\n+++") else {
+        anyhow::bail!("frontmatter is missing a closing +++");
+    };
+    let raw: RawMeta =
+        toml::from_str(&rest[..idx]).map_err(|e| anyhow::anyhow!("invalid frontmatter: {e}"))?;
+    if let Some(d) = raw.due.as_deref()
+        && parse_date(d).is_none()
+    {
+        anyhow::bail!("invalid due date {d:?} (use YYYY-MM-DD)");
+    }
+    if let Some(t) = raw.time.as_deref()
+        && parse_time(t).is_none()
+    {
+        anyhow::bail!("invalid time {t:?} (use HH:MM)");
+    }
+    if let Some(p) = raw.priority.as_deref()
+        && Priority::parse(p).is_none()
+    {
+        anyhow::bail!("invalid priority {p:?} (use low, medium, or high)");
+    }
+    if let Some(r) = raw.recur.as_deref()
+        && Recur::parse(r).is_none()
+    {
+        anyhow::bail!("invalid recurrence {r:?} (use daily, weekly, or monthly)");
+    }
+    if raw.time.is_some() && raw.due.is_none() {
+        anyhow::bail!("a time requires a due date");
+    }
+    Ok(())
+}
+
 /// Recomposes `meta` and `body` into file text; a default `meta` produces the bare body with
 /// no frontmatter block at all.
 pub fn compose(meta: &Meta, body: &str) -> String {
@@ -320,7 +356,12 @@ impl Task {
     }
 
     pub fn body(&self) -> &str {
-        split_frontmatter(&self.text).1
+        body_of(&self.text)
+    }
+
+    /// Recompose this task's metadata with a new Markdown body (title + notes).
+    pub fn with_body(&self, body: &str) -> String {
+        compose(&self.meta(), body)
     }
 
     /// `text` with `meta` applied in place of the current frontmatter (the body is untouched).
@@ -395,7 +436,48 @@ fn strip_markers(line: &str) -> String {
 /// `title_of`, but on full file text: frontmatter (if any) is stripped first so a scheduled
 /// task's `+++` block is never mistaken for the title.
 pub fn title_of_text(text: &str) -> String {
-    title_of(split_frontmatter(text).1)
+    title_of(body_of(text))
+}
+
+/// File text with the `+++` frontmatter block removed.
+pub fn body_of(text: &str) -> &str {
+    split_frontmatter(text).1
+}
+
+/// Human-readable task view: title, fields, then notes. Never includes the internal hex id.
+pub fn format_task(task: &Task, folder: &str) -> String {
+    let mut lines = vec![task.title.clone()];
+    lines.push(format!(
+        "status: {}",
+        if task.done { "done" } else { "open" }
+    ));
+    if !folder.is_empty() {
+        lines.push(format!("folder: {folder}"));
+    }
+    if let Some(due) = task.due {
+        let mut due = format!("due: {}", due.format("%Y-%m-%d"));
+        if let Some(t) = task.time {
+            due.push(' ');
+            due.push_str(&t.format("%H:%M").to_string());
+        }
+        lines.push(due);
+    }
+    if let Some(p) = task.priority {
+        lines.push(format!("priority: {}", p.as_str()));
+    }
+    if let Some(r) = task.recur {
+        lines.push(format!("repeats: {}", r.as_str()));
+    }
+    if !task.tags.is_empty() {
+        lines.push(format!("tags: {}", task.tags.join(", ")));
+    }
+    let desc = task.description();
+    if !desc.is_empty() {
+        lines.push(String::new());
+        lines.push(desc.trim_end().to_string());
+    }
+    lines.push(String::new());
+    lines.join("\n")
 }
 
 /// First line with content once heading markers are stripped (so `# ` alone is skipped
@@ -628,6 +710,30 @@ mod tests {
         assert_eq!(task.priority, Some(Priority::High));
         assert_eq!(task.recur, Some(Recur::Weekly));
         assert_eq!(task.body(), "# Water the plants\n\nFront porch too.\n");
+        let shown = format_task(&task, "home");
+        assert!(shown.starts_with("Water the plants\n"));
+        assert!(shown.contains("priority: high"));
+        assert!(shown.contains("due: 2026-11-02 19:30"));
+        assert!(!shown.contains("id ="));
+    }
+
+    #[test]
+    fn validate_task_text_rejects_bad_frontmatter() {
+        assert!(validate_task_text("# Bare\n").is_ok());
+        assert!(validate_task_text("+++\ndue = \"2026-11-02\"\n+++\n\n# T\n").is_ok());
+        let err = validate_task_text("+++\ndue = \"friday\"\n+++\n\n# T\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid due date"), "{err}");
+        let err = validate_task_text("+++\ntime = \"19:30\"\n+++\n\n# T\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("requires a due date"), "{err}");
+        let err = validate_task_text("+++\npriority = \"urgent\"\n+++\n\n# T\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid priority"), "{err}");
+        assert!(validate_task_text("+++\ndue = \"2026-11-02\"\n").is_err());
     }
 
     #[test]

@@ -10,13 +10,15 @@ struct Vault {
 
 impl Vault {
     fn new() -> Self {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let home = std::env::temp_dir().join(format!(
-            "todo-rs-cli-{}-{}",
+            "todo-rs-cli-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let dir = home.join("vault");
         fs::create_dir_all(&dir).unwrap();
@@ -97,8 +99,13 @@ fn new_ls_cat_trash_roundtrip() {
     );
     assert_eq!(v.ok(&["ls"]), "[ ] vault/weekly-plan\tWeekly plan\t#work\n");
     let cat = v.ok(&["cat", "weekly-plan"]);
-    assert!(cat.contains("# Weekly plan\n\n#work\n"));
-    assert!(cat.contains("id = "));
+    assert!(cat.contains("Weekly plan"));
+    assert!(cat.contains("status: open"));
+    assert!(cat.contains("tags: work"));
+    assert!(!cat.contains("id = "));
+    let raw = v.ok(&["cat", "weekly-plan", "--raw"]);
+    assert!(raw.contains("# Weekly plan\n\n#work\n"));
+    assert!(raw.contains("id = "));
     assert_eq!(
         v.ok(&["trash", "weekly-plan"]),
         "trashed vault/weekly-plan\n"
@@ -133,7 +140,9 @@ fn new_with_schedule_and_done_roundtrip() {
     assert_eq!(one["recur"], "weekly");
     assert_eq!(one["done"], false);
     assert_eq!(one["folder"], "vault");
-    assert!(one.get("text").is_some());
+    let text = one["text"].as_str().unwrap();
+    assert!(text.contains("# Water plants"));
+    assert!(!text.contains("id ="));
 
     assert_eq!(
         v.ok(&["done", "water-plants"]),
@@ -161,7 +170,9 @@ fn new_normalises_tags_and_rejects_blank_titles() {
         "new", "T", "--tag", "#work", "--tag", " ", "--tag", " home ",
     ]);
     let cat = v.ok(&["cat", "t"]);
-    assert!(cat.contains("# T\n\n#work #home\n"));
+    assert!(cat.contains("T\n"));
+    assert!(cat.contains("tags: home, work"));
+    assert!(!cat.contains("id = "));
     for title in ["", "   "] {
         let out = v.run(&["new", title]);
         assert_eq!(out.status.code(), Some(1));
@@ -178,10 +189,10 @@ fn ambiguous_stem_is_an_error() {
     let out = v.run(&["cat", "x"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("ambiguous"));
-    assert!(v.ok(&["cat", "vault/sub/x"]).contains("# Sub x\n"));
+    assert!(v.ok(&["cat", "vault/sub/x"]).contains("Sub x"));
     assert!(
         v.ok(&["cat", path_str(&v.dir.join("x.md"))])
-            .contains("# Root x\n")
+            .contains("Root x")
     );
     let out = v.run(&["cat", "nope"]);
     assert_eq!(out.status.code(), Some(1));
@@ -292,6 +303,44 @@ fn new_refuses_duplicate_titles_unless_forced() {
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("already exists: vault/plan"));
     assert_eq!(v.ok(&["new", "Plan", "--duplicate"]), "vault/plan-2\n");
+}
+
+#[test]
+fn new_rejects_bad_schedule_values() {
+    let v = Vault::new();
+    let due = v.run(&["new", "X", "--due", "friday-ish"]);
+    assert_eq!(due.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&due.stderr).contains("invalid date"));
+    let pri = v.run(&["new", "X", "--priority", "urgent"]);
+    assert_eq!(pri.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&pri.stderr).contains("invalid priority"));
+    let time = v.run(&["new", "X", "--time", "19:30"]);
+    assert_eq!(time.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&time.stderr).contains("requires a due date"));
+}
+
+#[test]
+fn write_rejects_invalid_frontmatter() {
+    let v = Vault::new();
+    v.write("a.md", "# A\n");
+    let mut child = v
+        .cmd(&["write", "a", "--stdin"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"+++\ndue = \"nope\"\n+++\n\n# A\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid due date"));
+    let kept = fs::read_to_string(v.dir.join("a.md")).unwrap();
+    assert!(kept.contains("# A\n"), "{kept}");
+    assert!(!kept.contains("nope"), "{kept}");
 }
 
 #[test]

@@ -75,10 +75,13 @@ pub enum Cmd {
         #[arg(long)]
         limit: Option<usize>,
     },
-    /// Print a task's text
+    /// Print a task (fields and notes; `--raw` dumps the file)
     Cat {
         /// Task id (`root/sub/stem`), path, or unique file stem
         task: String,
+        /// Print the on-disk file, including internal metadata
+        #[arg(long)]
+        raw: bool,
     },
     /// Create a task; body from --stdin is appended below the title
     New {
@@ -212,12 +215,15 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
             )?;
             print_list(&store, &idx, json)
         }
-        Cmd::Cat { task } => {
+        Cmd::Cat { task, raw } => {
             let i = find(&store, &task)?;
             if json {
                 emit(&store, i, true, |_| String::new())
-            } else {
+            } else if raw {
                 print!("{}", store.tasks[i].text);
+                Ok(())
+            } else {
+                print!("{}", out::format_listed(&store, i));
                 Ok(())
             }
         }
@@ -252,6 +258,9 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
             }
             let due = due.as_deref().map(parse_due).transpose()?;
             let time = time.as_deref().map(parse_time).transpose()?;
+            if time.is_some() && due.is_none() {
+                bail!("a time requires a due date (pass --due)");
+            }
             let priority = priority.as_deref().map(parse_priority).transpose()?;
             let recur = recur.as_deref().map(parse_recur).transpose()?;
             let dir = match folder {

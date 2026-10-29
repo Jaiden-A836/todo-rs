@@ -38,7 +38,7 @@ impl App {
                 while i < self.tabs.len() {
                     match self.tab_task(i) {
                         Some(n) => {
-                            let text = n.text.clone();
+                            let text = n.body().to_string();
                             if !self.tabs[i].dirty && self.tabs[i].editor.lines.to_string() != text
                             {
                                 self.reload_tab(i, &text);
@@ -52,7 +52,10 @@ impl App {
             }
             Reload::Updated => {
                 if let Some(i) = tab_i {
-                    let text = self.tab_task(i).map(|n| n.text.clone()).unwrap_or_default();
+                    let text = self
+                        .tab_task(i)
+                        .map(|n| n.body().to_string())
+                        .unwrap_or_default();
                     self.reload_tab(i, &text);
                 }
                 self.set_status(
@@ -68,7 +71,7 @@ impl App {
                             // A rename (e.g. `todo-rs write` changing the title): follow it.
                             let text = self
                                 .task_by_path(&new)
-                                .map(|(n, _)| n.text.clone())
+                                .map(|(n, _)| n.body().to_string())
                                 .unwrap_or_default();
                             self.tabs[i].path = new.clone();
                             self.reload_tab(i, &text);
@@ -80,13 +83,14 @@ impl App {
                         }
                         (true, Some(new)) => {
                             // The rename wins; the unsaved text becomes a conflict copy.
-                            let text = self.tabs[i].editor.lines.to_string();
+                            let body = self.tabs[i].editor.lines.to_string();
+                            let text = self.tab_task(i).map(|n| n.with_body(&body)).unwrap_or(body);
                             let copy = conflict_path(&new);
                             match self.store.create_at(&copy, &text) {
                                 Ok(_) => {
                                     let disk = self
                                         .task_by_path(&new)
-                                        .map(|(n, _)| n.text.clone())
+                                        .map(|(n, _)| n.body().to_string())
                                         .unwrap_or_default();
                                     self.tabs[i].path = new.clone();
                                     self.reload_tab(i, &disk);

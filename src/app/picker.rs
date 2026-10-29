@@ -69,9 +69,13 @@ impl App {
         } else {
             std::mem::take(&mut self.move_targets)
         };
-        let label = self.store.folder_label(&dir);
+        self.move_paths(targets, &dir);
+    }
+
+    pub(super) fn move_paths(&mut self, paths: Vec<PathBuf>, dir: &Path) {
+        let label = self.store.folder_label(dir);
         let mut n = 0;
-        for mut task in targets {
+        for mut task in paths {
             if let Some(i) = self.tabs.iter().position(|t| t.path == task) {
                 self.save_tab(i);
                 task = self.tabs[i].path.clone();
@@ -79,7 +83,7 @@ impl App {
             let Some(idx) = self.store.tasks.iter().position(|t| t.path == task) else {
                 continue;
             };
-            match self.store.move_task(idx, &dir) {
+            match self.store.move_task(idx, dir) {
                 Ok(()) => {
                     let new = self.store.tasks[idx].path.clone();
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.path == task) {

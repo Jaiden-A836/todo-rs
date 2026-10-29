@@ -273,7 +273,7 @@ impl App {
         match result {
             Ok(_) => {
                 if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
-                    let text = self.store.tasks[idx].text.clone();
+                    let text = self.store.tasks[idx].body().to_string();
                     self.reload_tab(i, &text);
                 }
                 self.refresh();
