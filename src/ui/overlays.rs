@@ -35,7 +35,7 @@ pub(super) fn draw_confirm(
         ),
     };
     let yes = " y yes ";
-    let no = " esc no ";
+    let no = " n/esc no ";
     let w = (question.chars().count() as u16 + 4)
         .max(yes.len() as u16 + no.len() as u16 + 6)
         .min(area.width);
@@ -96,6 +96,7 @@ pub(super) fn draw_prompt(
         PromptKind::RenameFolder(d) => format!(" rename {} ", name(d)),
         PromptKind::NewRoot(p) => format!(" new folder in {} ", config::contract_tilde(p)),
         PromptKind::Template => " new task template (\\n for newline) ".to_string(),
+        PromptKind::IngestFile => " ingest file (.txt / .md / image) ".to_string(),
     };
     let rect = centered(area, 60, 3);
     f.render_widget(Clear, rect);
@@ -400,8 +401,8 @@ pub(super) fn draw_batch(
 ) {
     let n = edit.targets.len();
     let title = format!("edit {n} tasks — blank fields stay as they are");
-    let w = (title.chars().count() as u16 + 4).max(48).min(area.width);
-    let rect = centered(area, w, 7);
+    let w = (title.chars().count() as u16 + 4).max(52).min(area.width);
+    let rect = centered(area, w, 11);
     f.render_widget(Clear, rect);
     let block = Block::new()
         .borders(Borders::ALL)
@@ -417,20 +418,17 @@ pub(super) fn draw_batch(
             Rect::new(inner.x, y, inner.width, 1),
         );
     };
+    let style = |field: u8| {
+        if edit.field == field {
+            Style::new().fg(accent())
+        } else {
+            Style::new().fg(text_primary())
+        }
+    };
     row(title, inner.y, Style::new().fg(text_primary()));
-    let date_style = if edit.field == 0 {
-        Style::new().fg(accent())
-    } else {
-        Style::new().fg(text_primary())
-    };
-    let time_style = if edit.field == 1 {
-        Style::new().fg(accent())
-    } else {
-        Style::new().fg(text_primary())
-    };
     row(
         format!(
-            " date  {}",
+            " date      {}",
             if edit.date.is_empty() {
                 "optional"
             } else {
@@ -438,11 +436,11 @@ pub(super) fn draw_batch(
             }
         ),
         inner.y + 1,
-        date_style,
+        style(0),
     );
     row(
         format!(
-            " time  {}",
+            " time      {}",
             if edit.time.is_empty() {
                 "optional"
             } else {
@@ -450,14 +448,42 @@ pub(super) fn draw_batch(
             }
         ),
         inner.y + 2,
-        time_style,
+        style(1),
     );
+    let pri = match edit.priority {
+        None => "optional".to_string(),
+        Some(None) => "none".to_string(),
+        Some(Some(p)) => p.as_str().to_string(),
+    };
+    row(format!(" priority  {pri}"), inner.y + 3, style(2));
+    let recur = match edit.recur {
+        None => "optional".to_string(),
+        Some(None) => "none".to_string(),
+        Some(Some(r)) => r.as_str().to_string(),
+    };
+    row(format!(" repeats   {recur}"), inner.y + 4, style(3));
+    let status = match edit.done {
+        None => "optional",
+        Some(false) => "open",
+        Some(true) => "done",
+    };
+    row(format!(" status    {status}"), inner.y + 5, style(4));
+    let folder = edit
+        .folder
+        .as_ref()
+        .map(|p| {
+            p.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string())
+        })
+        .unwrap_or_else(|| "optional".into());
+    row(format!(" folder    {folder}"), inner.y + 6, style(5));
     if let Some(message) = &edit.error {
-        row(message.clone(), inner.y + 3, Style::new().fg(err()));
+        row(message.clone(), inner.y + 7, Style::new().fg(err()));
     }
     row(
-        "enter apply · alt+d clear dates · alt+t clear times · esc".into(),
-        inner.y + 4,
+        "enter apply · ←/→ cycle · alt+d/t clear date/time · esc".into(),
+        inner.y + 8,
         Style::new().fg(muted()),
     );
 }

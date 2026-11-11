@@ -91,6 +91,12 @@ impl App {
                     (a.tab_numbers == TabNumbers::Multi) as usize,
                 ),
                 choice(
+                    "catch up recurring",
+                    SettingId::CatchUpRecurring,
+                    &["on", "off"],
+                    (!self.cfg.auto_catch_up_recurring) as usize,
+                ),
+                choice(
                     "markdown highlight",
                     SettingId::Highlight,
                     &["color", "mono"],
@@ -247,6 +253,18 @@ impl App {
 
     /// Set a choice row to option `opt`.
     pub(in crate::app) fn set_choice(&mut self, id: SettingId, opt: usize) {
+        if id == SettingId::CatchUpRecurring {
+            self.cfg.auto_catch_up_recurring = opt == 0;
+            return;
+        }
+        if id == SettingId::EditorKeys {
+            self.apply_editor_keys(if opt == 1 {
+                EditorKeys::Vim
+            } else {
+                EditorKeys::Emacs
+            });
+            return;
+        }
         let a = &mut self.cfg.appearance;
         let e = &mut self.cfg.editor;
         match id {
@@ -266,11 +284,7 @@ impl App {
                     TabNumbers::Always
                 }
             }
-            SettingId::EditorKeys => self.apply_editor_keys(if opt == 1 {
-                EditorKeys::Vim
-            } else {
-                EditorKeys::Emacs
-            }),
+            SettingId::CatchUpRecurring | SettingId::EditorKeys => {}
             SettingId::Wrap => e.wrap = opt == 0,
             SettingId::Highlight => {
                 e.highlight = if opt == 1 {

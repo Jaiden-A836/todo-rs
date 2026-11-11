@@ -19,6 +19,7 @@ pub enum MenuAction {
     CopyPath(PathBuf),
     NewTaskIn(Option<PathBuf>),
     NewTaskTag(String),
+    IngestFile,
     NewFolder(PathBuf),
     RenameFolder(PathBuf),
     DeleteFolder(PathBuf),
@@ -138,7 +139,10 @@ impl App {
                         A::ToggleFold(self.tree_offset + i),
                     ),
                 ],
-                Some(TreeRow::All) => vec![item("new task", Some('n'), A::NewTaskIn(None))],
+                Some(TreeRow::All) => vec![
+                    item("new task", Some('n'), A::NewTaskIn(None)),
+                    item("ingest file…", Some('I'), A::IngestFile),
+                ],
                 _ => Vec::new(),
             };
         }
@@ -243,6 +247,7 @@ impl App {
             A::CopyPath(p) => self.copy_to_clipboard(&p.display().to_string()),
             A::NewTaskIn(d) => self.new_task_in(d, None),
             A::NewTaskTag(t) => self.new_task_in(None, Some(t)),
+            A::IngestFile => self.open_ingest_prompt(),
             A::NewFolder(d) => self.prompt_new_folder(d),
             A::RenameFolder(d) => self.prompt_rename_folder(d),
             A::DeleteFolder(d) => self.confirm_delete_folder(d),

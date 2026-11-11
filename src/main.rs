@@ -2,6 +2,7 @@ mod app;
 mod cli;
 mod config;
 mod index;
+mod ingest;
 mod session;
 mod store;
 mod task;

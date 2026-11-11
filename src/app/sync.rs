@@ -167,6 +167,7 @@ impl App {
             .and_then(|p| self.tabs.iter().position(|t| t.path == p))
             .unwrap_or(self.active.min(self.tabs.len().saturating_sub(1)));
         self.refresh();
+        self.catch_up_recurring();
         self.persist_session();
     }
 }

@@ -152,6 +152,7 @@ pub const BINDINGS: &[Binding] = &[
     doc(List, "J / K", "extend selection"),
     doc(List, "e", "edit date/time of selection"),
     doc(List, "B", "batch create"),
+    doc(List, "I", "ingest checklist file"),
     doc(List, "/", "search"),
     doc(List, "d", "trash (asks first; in trash: delete)"),
     doc(List, "u", "undo trash"),

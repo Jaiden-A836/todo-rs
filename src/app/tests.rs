@@ -25,6 +25,7 @@ pub(super) fn config(dir: &Path) -> Config {
         roots_fixed: false,
         first_run: false,
         path: None,
+        auto_catch_up_recurring: true,
         appearance: Appearance::default(),
         editor: Editor::default(),
         keys: BTreeMap::new(),
@@ -231,7 +232,7 @@ fn space_in_list_toggles_completion_and_advances_recurring_due_dates() {
         ("a.md", "# A\n"),
         (
             "b.md",
-            "+++\ndue = \"2026-01-01\"\nrecur = \"weekly\"\n+++\n\n# B\n",
+            "+++\ndue = \"2099-01-01\"\nrecur = \"weekly\"\n+++\n\n# B\n",
         ),
     ]);
     let app = &mut f.app;
@@ -267,7 +268,7 @@ fn space_in_list_toggles_completion_and_advances_recurring_due_dates() {
         .find(|t| t.path.file_name().unwrap() == "b.md")
         .unwrap();
     assert!(!b.done);
-    assert_eq!(b.due, chrono::NaiveDate::from_ymd_opt(2026, 1, 8));
+    assert_eq!(b.due, chrono::NaiveDate::from_ymd_opt(2099, 1, 8));
 }
 
 #[test]
@@ -313,8 +314,10 @@ fn confirm_overlay_swallows_pane_keys() {
     app.focus = Pane::List;
     app.overlay = Overlay::Confirm(ConfirmAction::Purge(PathBuf::from("/nope")));
     app.on_key(key(KeyCode::Char('j')));
-    assert_eq!(app.overlay, Overlay::None);
+    assert!(matches!(app.overlay, Overlay::Confirm(_)));
     assert_eq!(app.list_sel, 0);
+    app.on_key(key(KeyCode::Esc));
+    assert_eq!(app.overlay, Overlay::None);
     app.on_key(key(KeyCode::Char('j')));
     assert_eq!(app.list_sel, 1);
 }
@@ -788,4 +791,56 @@ fn dropping_a_task_on_a_folder_moves_it() {
     f.app.finish_drop_for_test(dest.clone());
     assert!(dest.join("a.md").exists());
     assert!(!src.exists());
+}
+
+#[test]
+fn new_task_in_prefills_folder_and_dir() {
+    let mut f = fixture(&[("a.md", "# A\n")]);
+    let dest = f.dir.join("work");
+    fs::create_dir_all(&dest).unwrap();
+    f.app.store = Store::load(std::slice::from_ref(&f.dir)).unwrap();
+    f.app.refresh();
+    f.app.new_task_in(Some(dest.clone()), None);
+    let form = f.app.form.as_ref().unwrap();
+    assert_eq!(form.dir, dest);
+    assert_eq!(form.folder, dest);
+}
+
+#[test]
+fn quick_add_title_sets_schedule_on_create() {
+    let mut f = fixture(&[]);
+    let app = &mut f.app;
+    app.focus = Pane::List;
+    app.on_key(ctrl('t'));
+    type_str(app, "Buy milk +3d high");
+    app.on_key(key(KeyCode::Enter));
+    let task = app
+        .store
+        .tasks
+        .iter()
+        .find(|t| t.title == "Buy milk")
+        .expect("created");
+    let today = chrono::Local::now().date_naive();
+    assert_eq!(task.due, Some(today + chrono::Duration::days(3)));
+    assert_eq!(task.priority, Some(task::Priority::High));
+}
+
+#[test]
+fn catch_up_advances_overdue_recurring_on_open() {
+    let yesterday = chrono::Local::now().date_naive() - chrono::Duration::days(3);
+    let body = format!(
+        "+++\ndue = \"{}\"\nrecur = \"daily\"\n+++\n\n# Water\n",
+        yesterday.format("%Y-%m-%d")
+    );
+    let f = fixture(&[("water.md", &body)]);
+    let today = chrono::Local::now().date_naive();
+    let task = f
+        .app
+        .store
+        .tasks
+        .iter()
+        .find(|t| t.title == "Water")
+        .unwrap();
+    assert_eq!(task.due, Some(today));
+    assert!(!task.done);
 }

@@ -103,6 +103,8 @@ pub enum PromptKind {
     NewRoot(PathBuf),
     /// New-task template (settings page).
     Template,
+    /// Path to a checklist / text file to turn into a batch create form.
+    IngestFile,
 }
 
 /// Collapse key of the `tags` section in the tree.
@@ -396,6 +398,7 @@ impl App {
             app.set_status(StatusKind::Failed, app.keymap.warnings.join("; "));
         }
         app.refresh();
+        app.catch_up_recurring();
         app
     }
 

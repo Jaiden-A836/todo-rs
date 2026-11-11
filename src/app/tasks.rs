@@ -15,7 +15,11 @@ impl App {
             return;
         };
         if let Some(dir) = dir {
-            form.dir = dir;
+            form.dir = dir.clone();
+            form.folder = dir.clone();
+            if !form.folder_choices.iter().any(|d| d == &dir) {
+                form.folder_choices.insert(0, dir);
+            }
         }
         if let Some(tag) = tag {
             form.description = format!("#{tag}\n");
@@ -256,18 +260,12 @@ impl App {
             return;
         };
         let was_done = self.store.tasks[idx].done;
-        let (recur, due) = (self.store.tasks[idx].recur, self.store.tasks[idx].due);
-        let result = self.store.set_meta(idx, |m| match (was_done, recur, due) {
-            (false, Some(r), Some(d)) => m.due = Some(r.advance(d)),
-            (false, _, _) => {
-                m.done = true;
-                if m.completed_at.is_none() {
-                    m.completed_at = Some(chrono::Utc::now().timestamp());
-                }
-            }
-            (true, _, _) => {
-                m.done = false;
-                m.completed_at = None;
+        let mut advanced_to = None;
+        let result = self.store.set_meta(idx, |m| {
+            if was_done {
+                m.apply_reopen();
+            } else if m.apply_complete() {
+                advanced_to = m.due;
             }
         });
         match result {
@@ -277,10 +275,56 @@ impl App {
                     self.reload_tab(i, &text);
                 }
                 self.refresh();
-                let msg = if was_done { "reopened" } else { "completed" };
-                self.set_status(StatusKind::Info, msg.into());
+                let msg = if was_done {
+                    "reopened".into()
+                } else if let Some(d) = advanced_to {
+                    format!("rescheduled to {}", d.format("%Y-%m-%d"))
+                } else {
+                    "completed".into()
+                };
+                self.set_status(StatusKind::Info, msg);
             }
             Err(e) => self.fail("update", e),
+        }
+    }
+
+    /// Advance overdue open recurring tasks so they land on/after today.
+    pub(super) fn catch_up_recurring(&mut self) {
+        if !self.cfg.auto_catch_up_recurring {
+            return;
+        }
+        let today = chrono::Local::now().date_naive();
+        let mut total = 0u32;
+        let mut touched = 0usize;
+        for idx in 0..self.store.tasks.len() {
+            let skip = {
+                let t = &self.store.tasks[idx];
+                t.done || t.recur.is_none() || t.due.is_none_or(|d| d >= today)
+            };
+            if skip {
+                continue;
+            }
+            let mut n = 0u32;
+            match self.store.set_meta(idx, |m| {
+                n = m.catch_up_recurring(today);
+            }) {
+                Ok(_) if n > 0 => {
+                    total += n;
+                    touched += 1;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.fail("catch-up", e);
+                    return;
+                }
+            }
+        }
+        if touched > 0 {
+            self.refresh();
+            self.set_status(
+                StatusKind::Info,
+                format!("caught up {touched} recurring · {total} cycles"),
+            );
         }
     }
 

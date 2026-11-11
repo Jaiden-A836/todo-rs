@@ -146,21 +146,41 @@ fn new_with_schedule_and_done_roundtrip() {
 
     assert_eq!(
         v.ok(&["done", "water-plants"]),
-        "completed vault/water-plants\n"
-    );
-    let out: serde_json::Value = serde_json::from_str(&v.ok(&["ls", "--json"])).unwrap();
-    assert_eq!(out[0]["done"], true);
-
-    assert_eq!(
-        v.ok(&["reopen", "water-plants"]),
-        "reopened vault/water-plants\n"
+        "rescheduled vault/water-plants to 2026-11-09\n"
     );
     let out: serde_json::Value = serde_json::from_str(&v.ok(&["ls", "--json"])).unwrap();
     assert_eq!(out[0]["done"], false);
+    assert_eq!(out[0]["due"], "2026-11-09");
+
+    v.ok(&["new", "One-shot", "--due", "2026-11-02"]);
+    assert_eq!(v.ok(&["done", "one-shot"]), "completed vault/one-shot\n");
+    let one_shot: serde_json::Value =
+        serde_json::from_str(&v.ok(&["cat", "one-shot", "--json"])).unwrap();
+    assert_eq!(one_shot["done"], true);
+
+    assert_eq!(v.ok(&["reopen", "one-shot"]), "reopened vault/one-shot\n");
+    let one_shot: serde_json::Value =
+        serde_json::from_str(&v.ok(&["cat", "one-shot", "--json"])).unwrap();
+    assert_eq!(one_shot["done"], false);
 
     // The global flag works before the subcommand too.
     let out2 = v.ok(&["--json", "ls"]);
     assert!(out2.trim_start().starts_with('['));
+}
+
+#[test]
+fn new_parses_quick_add_schedule_from_title() {
+    let v = Vault::new();
+    assert_eq!(
+        v.ok(&["new", "Buy milk friday high weekly"]),
+        "vault/buy-milk\n"
+    );
+    let one: serde_json::Value =
+        serde_json::from_str(&v.ok(&["cat", "buy-milk", "--json"])).unwrap();
+    assert_eq!(one["title"], "Buy milk");
+    assert_eq!(one["priority"], "high");
+    assert_eq!(one["recur"], "weekly");
+    assert!(one["due"].as_str().is_some());
 }
 
 #[test]
@@ -403,6 +423,111 @@ fn export_markdown_is_human_readable() {
     let out = v.ok(&["export"]);
     assert!(out.contains("<!-- vault/groceries -->"));
     assert!(out.contains("# Groceries"));
+}
+
+#[test]
+fn ingest_checklist_creates_tasks_and_ocr_needs_tesseract_or_valid_image() {
+    let v = Vault::new();
+    // Source outside the vault so Store::backfill_ids does not rewrite it mid-test.
+    let list = v.home.join("list.md");
+    fs::write(
+        &list,
+        "# Shop\n\n- [ ] Milk friday high\n- [x] Eggs\n* Bread\n",
+    )
+    .unwrap();
+    let dry = v.ok(&["ingest", path_str(&list), "--dry-run"]);
+    assert!(dry.contains("3 candidate"), "{dry}");
+    assert!(dry.contains("Milk"));
+    let out = v.ok(&["ingest", path_str(&list)]);
+    assert!(out.contains("3 created"));
+    let milk: serde_json::Value = serde_json::from_str(&v.ok(&["cat", "milk", "--json"])).unwrap();
+    assert_eq!(milk["title"], "Milk");
+    assert_eq!(milk["priority"], "high");
+    assert!(milk["due"].as_str().is_some());
+    let eggs: serde_json::Value = serde_json::from_str(&v.ok(&["cat", "eggs", "--json"])).unwrap();
+    assert_eq!(eggs["done"], true);
+    let img = v.home.join("shot.png");
+    fs::write(&img, b"not really an image").unwrap();
+    let bad = v.run(&["ingest", path_str(&img)]);
+    assert_eq!(bad.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        err.contains("tesseract")
+            || err.contains("failed")
+            || err.contains("reading image")
+            || err.contains("leptonica")
+            || err.contains("Pix")
+            || err.contains("disabled in this build")
+            || err.contains("OCR"),
+        "{err}"
+    );
+}
+
+#[test]
+fn ingest_image_ocr_when_tesseract_available() {
+    if std::process::Command::new("tesseract")
+        .arg("--version")
+        .output()
+        .map(|o| !o.status.success())
+        .unwrap_or(true)
+    {
+        eprintln!("skip: tesseract not available");
+        return;
+    }
+    // Render a simple checklist PNG with ImageMagick if present; otherwise skip.
+    let v = Vault::new();
+    let img = v.home.join("checklist.png");
+    let convert = std::process::Command::new("convert")
+        .args([
+            "-size",
+            "800x300",
+            "xc:white",
+            "-font",
+            "DejaVu-Sans",
+            "-pointsize",
+            "28",
+            "-fill",
+            "black",
+            "-draw",
+            "text 40,80 '- [ ] Buy milk'",
+            "-draw",
+            "text 40,140 '- [ ] Walk dog'",
+            path_str(&img),
+        ])
+        .output();
+    let Ok(out) = convert else {
+        eprintln!("skip: ImageMagick convert not available");
+        return;
+    };
+    if !out.status.success() {
+        // Retry without an explicit font (macOS often lacks DejaVu).
+        let out = std::process::Command::new("convert")
+            .args([
+                "-size",
+                "800x300",
+                "xc:white",
+                "-pointsize",
+                "28",
+                "-fill",
+                "black",
+                "-draw",
+                "text 40,80 '- Buy milk'",
+                "-draw",
+                "text 40,140 '- Walk dog'",
+                path_str(&img),
+            ])
+            .output()
+            .expect("convert");
+        if !out.status.success() {
+            eprintln!("skip: could not render checklist image");
+            return;
+        }
+    }
+    let dry = v.ok(&["ingest", path_str(&img), "--dry-run", "--lang", "eng"]);
+    assert!(
+        dry.to_lowercase().contains("milk") || dry.to_lowercase().contains("dog"),
+        "OCR dry-run missed checklist text: {dry}"
+    );
 }
 
 #[test]

@@ -125,6 +125,10 @@ pub enum CursorShape {
     Block,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Canonical, deduplicated root folders in config order.
@@ -135,6 +139,8 @@ pub struct Config {
     pub first_run: bool,
     /// `config.toml` location; `None` (headless tests) makes `save` a no-op.
     pub path: Option<PathBuf>,
+    /// On open/reload, advance overdue open recurring tasks to today.
+    pub auto_catch_up_recurring: bool,
     pub appearance: Appearance,
     pub editor: Editor,
     /// `action = "chord · chord"` overrides, resolved by `app::keymap`.
@@ -142,18 +148,34 @@ pub struct Config {
     pub theme: Palette,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct RawConfig {
     roots: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tasks_dir: Option<String>,
+    #[serde(default = "default_true")]
+    auto_catch_up_recurring: bool,
     appearance: Appearance,
     editor: Editor,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     keys: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "RawTheme::is_empty")]
     theme: RawTheme,
+}
+
+impl Default for RawConfig {
+    fn default() -> Self {
+        Self {
+            roots: Vec::new(),
+            tasks_dir: None,
+            auto_catch_up_recurring: true,
+            appearance: Appearance::default(),
+            editor: Editor::default(),
+            keys: BTreeMap::new(),
+            theme: RawTheme::default(),
+        }
+    }
 }
 
 /// Color names (`cyan`, `darkgray`, `lightblue`, …) or `#rrggbb`; unset → "Industrial Forge"
@@ -342,6 +364,7 @@ pub fn load(cli_dir: Option<PathBuf>) -> Result<Config> {
         roots_fixed,
         first_run,
         path,
+        auto_catch_up_recurring: raw.auto_catch_up_recurring,
         appearance,
         editor,
         keys: raw.keys,
@@ -360,6 +383,7 @@ pub fn save(cfg: &Config) -> Result<()> {
         raw.roots = cfg.roots.iter().map(|r| contract_tilde(r)).collect();
         raw.tasks_dir = None;
     }
+    raw.auto_catch_up_recurring = cfg.auto_catch_up_recurring;
     raw.appearance = cfg.appearance;
     raw.editor = cfg.editor.clone();
     raw.keys = cfg.keys.clone();

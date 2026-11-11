@@ -70,6 +70,7 @@ impl App {
             },
             PromptKind::NewRoot(parent) => self.add_new_root(&parent, &text),
             PromptKind::Template => self.set_template(&text),
+            PromptKind::IngestFile => self.ingest_file_path(&text),
         }
     }
 

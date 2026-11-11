@@ -60,12 +60,16 @@ impl App {
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match self.overlay.clone() {
-            Overlay::Confirm(action) => {
-                self.overlay = Overlay::None;
-                if k.code == KeyCode::Char('y') {
+            Overlay::Confirm(action) => match k.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    self.overlay = Overlay::None;
                     self.run_confirm(action);
                 }
-            }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    self.overlay = Overlay::None;
+                }
+                _ => {}
+            },
             Overlay::Prompt(kind) => {
                 match k.code {
                     KeyCode::Esc => {
@@ -419,6 +423,7 @@ impl App {
             KeyCode::Char('V') => self.select_all_visible(),
             KeyCode::Char('e') => self.open_batch_edit(),
             KeyCode::Char('B') => self.open_batch_form(),
+            KeyCode::Char('I') => self.open_ingest_prompt(),
             KeyCode::Esc => {
                 if !self.selected.is_empty() {
                     self.selected.clear();

@@ -89,8 +89,10 @@ impl Recur {
             Recur::Monthly => {
                 let (y, m) = (due.year(), due.month());
                 let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
-                NaiveDate::from_ymd_opt(ny, nm, due.day())
-                    .or_else(|| NaiveDate::from_ymd_opt(ny, nm + 1, 1))
+                // Clamp to the last valid day of the target month (Jan 31 → Feb 28/29).
+                (1..=due.day())
+                    .rev()
+                    .find_map(|day| NaiveDate::from_ymd_opt(ny, nm, day))
                     .unwrap_or(due)
             }
         }
@@ -150,16 +152,51 @@ fn parse_date(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()
 }
 
-/// `HH:MM` or `HH:MM:SS`.
+/// `HH:MM`, `HH:MM:SS`, bare hour `17`, or 12-hour forms like `5pm` / `5:30pm`.
 pub fn parse_time(s: &str) -> Option<NaiveTime> {
-    let s = s.trim();
-    NaiveTime::parse_from_str(s, "%H:%M:%S")
-        .or_else(|_| NaiveTime::parse_from_str(s, "%H:%M"))
-        .ok()
+    let s = s.trim().to_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(t) = NaiveTime::parse_from_str(&s, "%H:%M:%S") {
+        return Some(t);
+    }
+    if let Ok(t) = NaiveTime::parse_from_str(&s, "%H:%M") {
+        return Some(t);
+    }
+    if let Ok(h) = s.parse::<u32>()
+        && h < 24
+    {
+        return NaiveTime::from_hms_opt(h, 0, 0);
+    }
+    let (digits, am) = if let Some(rest) = s.strip_suffix("am") {
+        (rest.trim(), Some(true))
+    } else if let Some(rest) = s.strip_suffix("pm") {
+        (rest.trim(), Some(false))
+    } else {
+        (s.as_str(), None)
+    };
+    let am = am?;
+    let (h, m) = if let Some((hs, ms)) = digits.split_once(':') {
+        (hs.parse::<u32>().ok()?, ms.parse::<u32>().ok()?)
+    } else {
+        (digits.parse::<u32>().ok()?, 0)
+    };
+    if !(1..=12).contains(&h) || m >= 60 {
+        return None;
+    }
+    let hour = match (h, am) {
+        (12, true) => 0,
+        (12, false) => 12,
+        (h, true) => h,
+        (h, false) => h + 12,
+    };
+    NaiveTime::from_hms_opt(hour, m, 0)
 }
 
-/// `YYYY-MM-DD`, `today`, `tomorrow`, or a weekday name (the next occurrence, strictly after
-/// `today`). Case-insensitive; `None` when nothing matches.
+/// `YYYY-MM-DD`, `today`, `tomorrow`, `+Nd`/`+Nw`, `next week`/`next month`, or a weekday
+/// name (the next occurrence, strictly after `today`). Case-insensitive; `None` when nothing
+/// matches.
 pub fn parse_relaxed_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {
     let s = s.trim().to_lowercase();
     if let Some(d) = parse_date(&s) {
@@ -168,7 +205,18 @@ pub fn parse_relaxed_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {
     match s.as_str() {
         "today" => return Some(today),
         "tomorrow" | "tmrw" => return today.succ_opt(),
+        "next week" => return Some(today + chrono::Duration::days(7)),
+        "next month" => return Some(Recur::Monthly.advance(today)),
         _ => {}
+    }
+    if let Some(rest) = s.strip_prefix('+') {
+        let rest = rest.trim();
+        if let Some(n) = rest.strip_suffix('d').and_then(|n| n.parse::<i64>().ok()) {
+            return Some(today + chrono::Duration::days(n));
+        }
+        if let Some(n) = rest.strip_suffix('w').and_then(|n| n.parse::<i64>().ok()) {
+            return Some(today + chrono::Duration::days(n * 7));
+        }
     }
     const WEEKDAYS: [(&str, chrono::Weekday); 14] = [
         ("monday", chrono::Weekday::Mon),
@@ -192,6 +240,82 @@ pub fn parse_relaxed_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {
         d = d.succ_opt()?;
     }
     Some(d)
+}
+
+/// Schedule fields stripped from a quick-add title.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QuickAdd {
+    pub title: String,
+    pub due: Option<NaiveDate>,
+    pub time: Option<NaiveTime>,
+    pub priority: Option<Priority>,
+    pub recur: Option<Recur>,
+}
+
+/// Pull trailing schedule tokens out of `title` (`friday`, `5pm`, `high`, `weekly`, `+3d`,
+/// `next week`, …). Only the suffix is considered so titles like `Weekly plan` stay intact.
+/// Later (righter) tokens win for each field.
+pub fn parse_quick_add(title: &str, today: NaiveDate) -> QuickAdd {
+    let tokens: Vec<&str> = title.split_whitespace().collect();
+    let mut due = None;
+    let mut time = None;
+    let mut priority = None;
+    let mut recur = None;
+    let mut end = tokens.len();
+    while end > 0 {
+        if end >= 2 {
+            let two = format!(
+                "{} {}",
+                tokens[end - 2].to_lowercase(),
+                tokens[end - 1].to_lowercase()
+            );
+            if let Some(d) = parse_relaxed_date(&two, today) {
+                due = Some(d);
+                end -= 2;
+                continue;
+            }
+        }
+        let lower = tokens[end - 1].to_lowercase();
+        if let Some(d) = parse_relaxed_date(&lower, today) {
+            due = Some(d);
+            end -= 1;
+            continue;
+        }
+        if let Some(t) = parse_time(&lower) {
+            // Bare numbers stay in the title ("buy 2 milk"); require : or am/pm.
+            if !lower.chars().all(|c| c.is_ascii_digit()) {
+                time = Some(t);
+                end -= 1;
+                continue;
+            }
+        }
+        if matches!(lower.as_str(), "low" | "medium" | "med" | "high")
+            && let Some(p) = Priority::parse(&lower)
+        {
+            priority = Some(p);
+            end -= 1;
+            continue;
+        }
+        if matches!(lower.as_str(), "daily" | "weekly" | "monthly")
+            && let Some(r) = Recur::parse(&lower)
+        {
+            recur = Some(r);
+            end -= 1;
+            continue;
+        }
+        break;
+    }
+    let mut out = QuickAdd {
+        title: tokens[..end].join(" "),
+        due,
+        time,
+        priority,
+        recur,
+    };
+    if out.recur.is_some() && out.due.is_none() {
+        out.due = Some(today);
+    }
+    out
 }
 
 impl Meta {
@@ -219,6 +343,61 @@ impl Meta {
             completed: self.completed_at,
             created: self.created_at,
         }
+    }
+
+    /// If recurrence is set without a due date, default due to `today`.
+    pub fn ensure_due_for_recur(&mut self, today: NaiveDate) {
+        if self.recur.is_some() && self.due.is_none() {
+            self.due = Some(today);
+        }
+    }
+
+    /// Mark complete, or advance a recurring task's due date and keep it open.
+    /// Returns `true` when the due date was advanced instead of marking done.
+    pub fn apply_complete(&mut self) -> bool {
+        match (self.recur, self.due) {
+            (Some(r), Some(d)) => {
+                self.due = Some(r.advance(d));
+                self.done = false;
+                self.completed_at = None;
+                true
+            }
+            _ => {
+                self.done = true;
+                if self.completed_at.is_none() {
+                    self.completed_at = Some(chrono::Utc::now().timestamp());
+                }
+                false
+            }
+        }
+    }
+
+    /// Clear done state and completion timestamp.
+    pub fn apply_reopen(&mut self) {
+        self.done = false;
+        self.completed_at = None;
+    }
+
+    /// Advance an open recurring task until `due >= today`. Returns how many steps were taken.
+    pub fn catch_up_recurring(&mut self, today: NaiveDate) -> u32 {
+        if self.done {
+            return 0;
+        }
+        let Some(r) = self.recur else {
+            return 0;
+        };
+        let mut n = 0u32;
+        while let Some(d) = self.due {
+            if d >= today {
+                break;
+            }
+            self.due = Some(r.advance(d));
+            n += 1;
+            if n >= 366 {
+                break;
+            }
+        }
+        n
     }
 }
 
@@ -521,6 +700,138 @@ pub fn batch_names(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// One candidate task extracted from an ingest text file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IngestLine {
+    pub title: String,
+    /// From a checked markdown checkbox (`[x]` / `[X]`).
+    pub done: bool,
+    /// Nearest preceding markdown heading, if any (for a `#tag` hint).
+    pub section: Option<String>,
+}
+
+/// True for common image extensions (ingest rejects these until OCR lands).
+pub fn is_image_path(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic"
+        )
+    })
+}
+
+/// Strip a leading list/checkbox marker. Returns `(title, checked)`.
+fn strip_task_marker(line: &str) -> Option<(String, bool)> {
+    let s = line.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let rest = if let Some(r) = s.strip_prefix("- ") {
+        r
+    } else if let Some(r) = s.strip_prefix("* ") {
+        r
+    } else if let Some(r) = s.strip_prefix("+ ") {
+        r
+    } else if matches!(s.as_bytes().first(), Some(b'-' | b'*' | b'+')) {
+        s[1..].trim_start()
+    } else if let Some((num, rest)) = s.split_once('.') {
+        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+            rest.trim_start()
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    let rest = rest.trim_start();
+    if let Some(after_bracket) = rest.strip_prefix('[') {
+        let (mark, after) = after_bracket.split_once(']')?;
+        let mark = mark.trim();
+        let done = matches!(mark, "x" | "X");
+        if !(mark.is_empty() || done) {
+            return None;
+        }
+        let title = after.trim().to_string();
+        if title.is_empty() {
+            return None;
+        }
+        return Some((title, done));
+    }
+    let title = rest.trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    Some((title, false))
+}
+
+fn heading_title(line: &str) -> Option<String> {
+    let s = line.trim();
+    if !s.starts_with('#') {
+        return None;
+    }
+    let title = s.trim_start_matches('#').trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some(title.to_string())
+}
+
+/// Extract checklist / bullet / numbered lines from `text`. If the file has any of those,
+/// only they are returned; otherwise each nonempty non-heading line becomes a task.
+/// Code fences, `+++` frontmatter, and blank lines are skipped. Does not split freeform
+/// paragraphs.
+pub fn parse_ingest_text(text: &str) -> Vec<IngestLine> {
+    let mut structured = Vec::new();
+    let mut plain = Vec::new();
+    let mut section: Option<String> = None;
+    let mut in_fence = false;
+    let mut in_frontmatter = false;
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed == "+++" {
+            in_frontmatter = !in_frontmatter;
+            continue;
+        }
+        if in_frontmatter {
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() {
+            continue;
+        }
+        if let Some(h) = heading_title(trimmed) {
+            section = Some(h);
+            continue;
+        }
+        if let Some((title, done)) = strip_task_marker(trimmed) {
+            structured.push(IngestLine {
+                title,
+                done,
+                section: section.clone(),
+            });
+            continue;
+        }
+        // Skip markdown rules and quote-only noise.
+        if trimmed.chars().all(|c| matches!(c, '-' | '_' | '*' | ' ')) && trimmed.len() >= 3 {
+            continue;
+        }
+        plain.push(IngestLine {
+            title: trimmed.to_string(),
+            done: false,
+            section: section.clone(),
+        });
+    }
+    if structured.is_empty() {
+        plain
+    } else {
+        structured
+    }
+}
+
 pub fn title_of(text: &str) -> String {
     let title = text
         .lines()
@@ -734,6 +1045,125 @@ mod tests {
             .to_string();
         assert!(err.contains("invalid priority"), "{err}");
         assert!(validate_task_text("+++\ndue = \"2026-11-02\"\n").is_err());
+    }
+
+    #[test]
+    fn monthly_advance_clamps_short_months() {
+        let jan31 = NaiveDate::from_ymd_opt(2026, 1, 31).unwrap();
+        assert_eq!(
+            Recur::Monthly.advance(jan31),
+            NaiveDate::from_ymd_opt(2026, 2, 28).unwrap()
+        );
+        let jan31_leap = NaiveDate::from_ymd_opt(2024, 1, 31).unwrap();
+        assert_eq!(
+            Recur::Monthly.advance(jan31_leap),
+            NaiveDate::from_ymd_opt(2024, 2, 29).unwrap()
+        );
+    }
+
+    #[test]
+    fn apply_complete_advances_recurring() {
+        let mut m = Meta {
+            due: NaiveDate::from_ymd_opt(2026, 11, 2),
+            recur: Some(Recur::Weekly),
+            ..Meta::default()
+        };
+        assert!(m.apply_complete());
+        assert!(!m.done);
+        assert_eq!(m.due, NaiveDate::from_ymd_opt(2026, 11, 9));
+        assert!(m.completed_at.is_none());
+        let mut once = Meta {
+            due: NaiveDate::from_ymd_opt(2026, 11, 2),
+            ..Meta::default()
+        };
+        assert!(!once.apply_complete());
+        assert!(once.done);
+        assert!(once.completed_at.is_some());
+        once.apply_reopen();
+        assert!(!once.done);
+        assert!(once.completed_at.is_none());
+    }
+
+    #[test]
+    fn parse_relaxed_dates_and_times() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        assert_eq!(
+            parse_relaxed_date("+3d", today),
+            NaiveDate::from_ymd_opt(2026, 11, 13)
+        );
+        assert_eq!(
+            parse_relaxed_date("next week", today),
+            NaiveDate::from_ymd_opt(2026, 11, 17)
+        );
+        assert_eq!(parse_time("5pm"), NaiveTime::from_hms_opt(17, 0, 0));
+        assert_eq!(parse_time("5:30pm"), NaiveTime::from_hms_opt(17, 30, 0));
+        assert_eq!(parse_time("17"), NaiveTime::from_hms_opt(17, 0, 0));
+    }
+
+    #[test]
+    fn parse_ingest_prefers_checklists_over_plain_lines() {
+        let text = "# Errands\n\nIntro line ignored when lists exist.\n\n- [ ] Buy milk friday\n- [x] Call mom\n1. Ship box\n";
+        let lines = parse_ingest_text(text);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].title, "Buy milk friday");
+        assert!(!lines[0].done);
+        assert_eq!(lines[0].section.as_deref(), Some("Errands"));
+        assert_eq!(lines[1].title, "Call mom");
+        assert!(lines[1].done);
+        assert_eq!(lines[2].title, "Ship box");
+        let plain = parse_ingest_text("Alpha\nBeta\n");
+        assert_eq!(
+            plain,
+            vec![
+                IngestLine {
+                    title: "Alpha".into(),
+                    done: false,
+                    section: None,
+                },
+                IngestLine {
+                    title: "Beta".into(),
+                    done: false,
+                    section: None,
+                },
+            ]
+        );
+        assert!(is_image_path(std::path::Path::new("shot.PNG")));
+        assert!(!is_image_path(std::path::Path::new("list.md")));
+        let with_fm = parse_ingest_text("+++\nid = \"x\"\n+++\n\n- [ ] Keep\n");
+        assert_eq!(with_fm.len(), 1);
+        assert_eq!(with_fm[0].title, "Keep");
+    }
+
+    #[test]
+    fn parse_quick_add_strips_schedule_tokens() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        let q = parse_quick_add("Buy milk friday 5pm high weekly", today);
+        assert_eq!(q.title, "Buy milk");
+        assert_eq!(q.due, parse_relaxed_date("friday", today));
+        assert_eq!(q.time, NaiveTime::from_hms_opt(17, 0, 0));
+        assert_eq!(q.priority, Some(Priority::High));
+        assert_eq!(q.recur, Some(Recur::Weekly));
+        let q2 = parse_quick_add("Call mom +3d", today);
+        assert_eq!(q2.title, "Call mom");
+        assert_eq!(q2.due, NaiveDate::from_ymd_opt(2026, 11, 13));
+        let q3 = parse_quick_add("buy 2 milk", today);
+        assert_eq!(q3.title, "buy 2 milk");
+        assert!(q3.time.is_none());
+        let q4 = parse_quick_add("Weekly plan", today);
+        assert_eq!(q4.title, "Weekly plan");
+        assert!(q4.recur.is_none());
+    }
+
+    #[test]
+    fn catch_up_recurring_advances_to_today() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        let mut m = Meta {
+            due: NaiveDate::from_ymd_opt(2026, 11, 1),
+            recur: Some(Recur::Daily),
+            ..Meta::default()
+        };
+        assert_eq!(m.catch_up_recurring(today), 9);
+        assert_eq!(m.due, Some(today));
     }
 
     #[test]

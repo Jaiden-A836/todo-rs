@@ -11,14 +11,34 @@ instead of free-form notes.
 
 ## Installing
 
+Recommended (detects your OS/CPU/package manager, installs OCR build libs when
+available, then builds and installs the binary):
+
 ```bash
 git clone https://github.com/Jaiden-A836/todo-rs
 cd todo-rs
-cargo build --release
+./install.sh
+```
+
+Useful flags:
+
+```bash
+./install.sh --deps-only   # system packages / rustup only
+./install.sh --no-ocr      # skip Tesseract; text ingest still works
+./install.sh -y            # non-interactive sudo for apt/dnf/pacman/…
+```
+
+Manual build:
+
+```bash
+cargo build --release                # default: OCR enabled
+cargo build --release --no-default-features   # without OCR
 ./target/release/todo-rs
 ```
 
-Requires a recent stable Rust toolchain (edition 2024).
+Requires a recent stable Rust toolchain (edition 2024). Image OCR is a Cargo
+feature (`ocr`, on by default) that links system Tesseract + Leptonica; the
+install script installs those through Homebrew, apt, dnf, pacman, zypper, or apk.
 
 ## Launching
 
@@ -34,12 +54,15 @@ Creating a task only ever requires a title — everything else (due date, time, 
 description, recurrence) is optional and can be added later or never at all.
 
 - **Create**: `ctrl+t` opens a task form on the name field. Type a name and press
-  `enter` — date, time, and description are optional. `tab` moves between fields.
-  Paste several lines (or press `B`) to create one task per line; `ctrl+enter` saves
-  the batch and `esc` cancels it.
+  `enter` — date, time, and description are optional. Schedule tokens in the title
+  (`friday`, `+3d`, `5pm`, `high`, `weekly`, `next week`) are parsed automatically.
+  `tab` moves between fields. Paste several lines (or press `B`) to create one task
+  per line; `ctrl+d` removes a batch row; `ctrl+enter` saves the batch and `esc`
+  cancels it.
 - **Complete / reopen**: select a task in the list and press `space`, or click its
   `[ ]`/`[x]` checkbox. A task with a recurrence instead advances its due date and stays
-  open, so it comes back for the next cycle.
+  open (same in the form Status field and `todo-rs done`). Overdue recurring tasks are
+  caught up to today when the app opens (toggle under Settings → appearance).
 - **View / edit**: selecting a task shows its fields (name, date, time, priority,
   status, folder, notes). `enter` or `l` edits them with date steppers, choice
   chips, and text fields. Internal file ids stay hidden. `esc` cancels; `ctrl+s`
@@ -101,20 +124,24 @@ due date. A task in a folder still appears in Today when it is due today.
 
 **Task list**: `j`/`k` move, `enter`/`l` edit the structured fields, `space`
 complete/reopen, `v` select, `V` select all visible, `J`/`K` extend the selection,
-`e` set date/time on the selection (blank fields are left alone; `alt+d` / `alt+t`
-clear them), `/` search, `d` trash (asks first), `u` undo,
-`r` restore, `m` move to folder, `B` batch create, `s` cycle sort, `gg`/`G` top/bottom.
+`e` batch-edit date/time/priority/recur/status/folder on the selection (blank fields
+are left alone; `alt+d` / `alt+t` clear date/time), `/` search, `d` trash (asks with
+`y`/`n`), `u` undo, `r` restore, `m` move to folder, `B` batch create, `I` ingest
+checklist file, `s` cycle sort, `gg`/`G` top/bottom.
 
 **Folder tree**: `enter` filter, `space` fold, `N`/`R`/`D` new/rename/delete folder,
 `h`/`l` move between tree and list.
 
 **Task form**: `tab` / `shift+tab` move between name, date, time, priority, repeats,
 status, folder, and notes. `←`/`→` (or click `‹` `›` / chips) change date, time,
-priority, status, and folder. `enter` saves from the name field and inserts a newline
-in notes. `ctrl+s` / `ctrl+enter` save from any field; `esc` or **cancel** discards.
-In a batch, each row has the same fields; `enter` on the name adds a row and
+priority, status, and folder; letter keys also set choices (`h`/`m`/`l` priority,
+`d`/`w`/`m` recur). `Home`/`End` jump in text fields. `enter` saves from the name
+field and inserts a newline in notes. `ctrl+s` / `ctrl+enter` save from any field;
+`esc` or **cancel** discards. In a batch, each row has the same fields; `enter` on
+the name adds a row, backspace on an empty name (or `ctrl+d`) removes a row, and
 `ctrl+enter` creates every nonempty row. Invalid dates, times, and combinations
-(a time with no date) are reported and nothing is written.
+(a time with no date) are reported and nothing is written. Recurrence without a due
+date defaults due to today.
 
 Mouse: click to select, double-click to pin and edit, right-click for a context menu,
 drag to select text (copied on release), drag a task onto a folder to move it, or drag
@@ -142,8 +169,11 @@ todo-rs trash water-plants
 todo-rs restore water-plants
 ```
 
-`--due` accepts `YYYY-MM-DD`, `today`, `tomorrow`, or a weekday name (the next
-occurrence). Add `--json` before or after the subcommand for machine-readable output.
+`--due` accepts `YYYY-MM-DD`, `today`, `tomorrow`, `+3d`/`+2w`, `next week` /
+`next month`, or a weekday name (the next occurrence). `--time` also accepts
+`5pm` / `5:30pm`. A bare title like `todo-rs new "Buy milk friday 5pm high"` parses
+those schedule tokens when flags are omitted. Add `--json` before or after the
+subcommand for machine-readable output.
 
 ### Import / export
 
@@ -156,6 +186,30 @@ todo-rs import tasks.json --overwrite   # replace tasks whose title already exis
 
 Import never silently overwrites an existing task: a title that already exists in the
 target folder is skipped and reported unless `--overwrite` is given.
+
+### Ingest a checklist file (or image)
+
+Turn a Markdown/text checklist into tasks (one line → one task). Prefer `- [ ]` /
+`- [x]` / bullets / numbered lines when present; otherwise each nonempty non-heading
+line is a task. Trailing quick-add tokens (`friday`, `+3d`, `high`, …) work the same
+as `new`. Headings become a `#tag` on the description.
+
+Images go through the same command when built with the `ocr` feature (default):
+the **`tesseract` crate** links system Tesseract + Leptonica, then the checklist
+parser runs on the OCR text.
+
+```bash
+todo-rs ingest shopping.md
+todo-rs ingest shopping.md --dry-run
+todo-rs ingest shopping.md --folder groceries --duplicate
+todo-rs ingest photo.png                  # needs OCR-enabled build
+todo-rs ingest photo.png --lang eng --dry-run
+```
+
+Prefer `./install.sh` for deps. Set `TESSDATA_PREFIX` if language data is not in a
+default path. In the TUI, press `I` (or right-click **All tasks** → ingest file…)
+and enter a path; candidates open in the batch create form so you can edit before
+`ctrl+enter`.
 
 ## Storage & configuration
 
@@ -185,10 +239,11 @@ file watching and the editor all come from cross-platform crates (`ratatui`, `no
 ## Limitations
 
 - No OS-level notifications; reminders are the sidebar's Today/Upcoming/Overdue counts
-  and coloring, surfaced whenever the app is open — not a background daemon.
+  and coloring, plus optional catch-up of overdue recurring tasks on open — not a
+  background daemon.
 - Recurrence supports daily/weekly/monthly only.
-- Natural-language due dates are limited to `today`, `tomorrow` and weekday names;
-  everything else needs `YYYY-MM-DD`.
+- Image ingest links `libtesseract`; OCR quality depends on the photo/screenshot
+  and installed language packs.
 
 ## Third-party code
 

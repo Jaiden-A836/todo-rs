@@ -2,6 +2,7 @@
 
 mod edit;
 mod importexport;
+mod ingest;
 mod lookup;
 mod out;
 
@@ -16,6 +17,7 @@ use crate::task::{self, Priority, Recur};
 
 use edit::{appended, new_text, read_stdin, save};
 use importexport::{ExportItem, export_items, import_items, to_markdown};
+use ingest::ingest_text;
 use lookup::{find, find_folder, find_trashed, list};
 use out::{emit, print_json, print_list};
 
@@ -25,12 +27,14 @@ fn title_key(s: &str) -> String {
 
 fn parse_due(s: &str) -> Result<chrono::NaiveDate> {
     task::parse_relaxed_date(s, Local::now().date_naive()).with_context(|| {
-        format!("invalid date {s:?} (try YYYY-MM-DD, \"today\", \"tomorrow\", or a weekday name)")
+        format!(
+            "invalid date {s:?} (try YYYY-MM-DD, today, tomorrow, +3d, next week, or a weekday)"
+        )
     })
 }
 
 fn parse_time(s: &str) -> Result<chrono::NaiveTime> {
-    task::parse_time(s).with_context(|| format!("invalid time {s:?} (try HH:MM)"))
+    task::parse_time(s).with_context(|| format!("invalid time {s:?} (try HH:MM or 5pm)"))
 }
 
 fn parse_priority(s: &str) -> Result<Priority> {
@@ -173,6 +177,23 @@ pub enum Cmd {
         #[arg(long)]
         overwrite: bool,
     },
+    /// Create tasks from a checklist file or image (OCR when built with `ocr`)
+    Ingest {
+        /// Text/Markdown checklist, or an image to OCR first (`./install.sh`)
+        file: PathBuf,
+        /// Folder to create in (path or `root/sub` label); default: first root
+        #[arg(long)]
+        folder: Option<String>,
+        /// Create even when a task with the same title already exists
+        #[arg(long)]
+        duplicate: bool,
+        /// Parse and print candidates without writing files
+        #[arg(long)]
+        dry_run: bool,
+        /// Tesseract language for images (default: eng)
+        #[arg(long, default_value = "eng")]
+        lang: String,
+    },
 }
 
 pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
@@ -238,9 +259,19 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
             priority,
             recur,
         } => {
-            let title = title
+            let today = Local::now().date_naive();
+            let raw_title = title
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty());
+            let quick = raw_title
+                .as_deref()
+                .map(|t| task::parse_quick_add(t, today))
+                .unwrap_or_default();
+            let title = if raw_title.is_some() {
+                Some(quick.title.clone()).filter(|t| !t.is_empty())
+            } else {
+                None
+            };
             if title.is_none() && !stdin {
                 bail!("give a title or --stdin");
             }
@@ -256,50 +287,68 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
                     store.task_id(&store.tasks[j])
                 );
             }
-            let due = due.as_deref().map(parse_due).transpose()?;
-            let time = time.as_deref().map(parse_time).transpose()?;
+            let due = match due.as_deref() {
+                Some(s) => Some(parse_due(s)?),
+                None => quick.due,
+            };
+            let time = match time.as_deref() {
+                Some(s) => Some(parse_time(s)?),
+                None => quick.time,
+            };
             if time.is_some() && due.is_none() {
                 bail!("a time requires a due date (pass --due)");
             }
-            let priority = priority.as_deref().map(parse_priority).transpose()?;
-            let recur = recur.as_deref().map(parse_recur).transpose()?;
+            let priority = match priority.as_deref() {
+                Some(s) => Some(parse_priority(s)?),
+                None => quick.priority,
+            };
+            let recur = match recur.as_deref() {
+                Some(s) => Some(parse_recur(s)?),
+                None => quick.recur,
+            };
             let dir = match folder {
                 Some(f) => find_folder(&store, &f)?,
                 None => cfg.roots[0].clone(),
             };
             let body = if stdin { Some(read_stdin()?) } else { None };
             let body_text = new_text(title.as_deref(), &tags, body.as_deref());
-            let text = task::compose(
-                &task::Meta {
-                    due,
-                    time,
-                    priority,
-                    done: false,
-                    recur,
-                    id: task::new_id(),
-                    created_at: Some(chrono::Utc::now().timestamp()),
-                    ..task::Meta::default()
-                },
-                &body_text,
-            );
+            let mut meta = task::Meta {
+                due,
+                time,
+                priority,
+                done: false,
+                recur,
+                id: task::new_id(),
+                created_at: Some(chrono::Utc::now().timestamp()),
+                ..task::Meta::default()
+            };
+            meta.ensure_due_for_recur(today);
+            let text = task::compose(&meta, &body_text);
             let i = store.create(&dir, &text)?;
             emit(&store, i, json, |id| id.to_string())
         }
         Cmd::Done { task } => {
             let i = find(&store, &task)?;
+            let mut advanced = false;
             store.set_meta(i, |m| {
-                m.done = true;
-                if m.completed_at.is_none() {
-                    m.completed_at = Some(chrono::Utc::now().timestamp());
-                }
+                advanced = m.apply_complete();
             })?;
-            emit(&store, i, json, |id| format!("completed {id}"))
+            let due = store.tasks[i]
+                .due
+                .map(|d| d.format("%Y-%m-%d").to_string())
+                .unwrap_or_default();
+            emit(&store, i, json, |id| {
+                if advanced {
+                    format!("rescheduled {id} to {due}")
+                } else {
+                    format!("completed {id}")
+                }
+            })
         }
         Cmd::Reopen { task } => {
             let i = find(&store, &task)?;
             store.set_meta(i, |m| {
-                m.done = false;
-                m.completed_at = None;
+                m.apply_reopen();
             })?;
             emit(&store, i, json, |id| format!("reopened {id}"))
         }
@@ -387,6 +436,65 @@ pub fn run(cmd: Cmd, cfg: &Config, json: bool) -> Result<()> {
                 );
                 for id in &report.skipped {
                     println!("  skipped: {id} (use --overwrite to replace)");
+                }
+                Ok(())
+            }
+        }
+        Cmd::Ingest {
+            file,
+            folder,
+            duplicate,
+            dry_run,
+            lang,
+        } => {
+            let text = crate::ingest::load_source(&file, &lang)?;
+            let dir = match folder {
+                Some(f) => find_folder(&store, &f)?,
+                None => cfg.roots[0].clone(),
+            };
+            let report = ingest_text(&mut store, &text, &dir, duplicate, dry_run)?;
+            if json {
+                print_json(&report)
+            } else if dry_run {
+                println!("{} candidate(s):", report.candidates.len());
+                for c in &report.candidates {
+                    let mut bits = Vec::new();
+                    if c.done {
+                        bits.push("done".into());
+                    }
+                    if let Some(d) = &c.due {
+                        bits.push(format!("due {d}"));
+                    }
+                    if let Some(t) = &c.time {
+                        bits.push(t.clone());
+                    }
+                    if let Some(p) = &c.priority {
+                        bits.push(p.clone());
+                    }
+                    if let Some(r) = &c.recur {
+                        bits.push(r.clone());
+                    }
+                    if let Some(s) = &c.section {
+                        bits.push(format!("#{s}"));
+                    }
+                    if bits.is_empty() {
+                        println!("  · {}", c.title);
+                    } else {
+                        println!("  · {} ({})", c.title, bits.join(", "));
+                    }
+                }
+                Ok(())
+            } else {
+                println!(
+                    "{} created, {} skipped",
+                    report.created.len(),
+                    report.skipped.len()
+                );
+                for id in &report.created {
+                    println!("  + {id}");
+                }
+                for title in &report.skipped {
+                    println!("  skipped: {title}");
                 }
                 Ok(())
             }

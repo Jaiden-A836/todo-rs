@@ -21,6 +21,7 @@ pub enum SettingId {
     Counts,
     SidebarWidth,
     TabNumbers,
+    CatchUpRecurring,
     EditorKeys,
     Autosave,
     Template,
