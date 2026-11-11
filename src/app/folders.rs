@@ -74,6 +74,15 @@ impl App {
         }
     }
 
+    /// Leave a prompt: NewRoot returns to the folder browser, others clear the overlay.
+    pub(super) fn dismiss_prompt(&mut self, kind: &PromptKind) {
+        self.overlay = if matches!(kind, PromptKind::NewRoot(_)) {
+            Overlay::Browse
+        } else {
+            Overlay::None
+        };
+    }
+
     pub(super) fn run_confirm(&mut self, action: ConfirmAction) {
         match action {
             ConfirmAction::Purge(p) => self.purge(p),

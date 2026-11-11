@@ -1,4 +1,4 @@
-//! Centered overlays: help, confirm, prompt, picker, settings, context menu.
+//! Centered overlays: confirm, prompt, picker, batch edit, browser, context menu.
 
 use super::*;
 
@@ -67,21 +67,18 @@ pub(super) fn draw_confirm(
         Rect::new(inner.x, inner.y, inner.width, text_h),
     );
     let by = inner.y + text_h;
-    let yes_rect = Rect::new(inner.x + 1, by, yes.len() as u16, 1);
-    let no_rect = Rect::new(yes_rect.right() + 2, by, no.len() as u16, 1);
-    f.render_widget(
-        Span::styled(
-            yes,
-            Style::new()
-                .bg(err())
-                .fg(background())
-                .add_modifier(Modifier::BOLD),
-        ),
-        yes_rect,
+    let foot = Rect::new(inner.x, by, inner.width, 1);
+    draw_pair_buttons(
+        f,
+        foot,
+        hits,
+        PairButtons {
+            accept: yes,
+            cancel: no,
+            accept_bg: err(),
+            clear_rows: false,
+        },
     );
-    f.render_widget(Span::styled(no, Style::new().bg(surface_raised())), no_rect);
-    hits.overlay_rows.push((0, yes_rect));
-    hits.overlay_rows.push((1, no_rect));
 }
 
 pub(super) fn draw_prompt(

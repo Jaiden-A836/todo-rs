@@ -70,20 +70,11 @@ impl App {
                 }
                 _ => {}
             },
-            Overlay::Prompt(kind) => {
-                match k.code {
-                    KeyCode::Esc => {
-                        // A folder prompt opened from the browser returns to it.
-                        self.overlay = if matches!(kind, PromptKind::NewRoot(_)) {
-                            Overlay::Browse
-                        } else {
-                            Overlay::None
-                        };
-                    }
-                    KeyCode::Enter => self.submit_prompt(kind),
-                    _ => self.query_handler.on_event(Event::Key(k), &mut self.prompt),
-                }
-            }
+            Overlay::Prompt(kind) => match k.code {
+                KeyCode::Esc => self.dismiss_prompt(&kind),
+                KeyCode::Enter => self.submit_prompt(kind),
+                _ => self.query_handler.on_event(Event::Key(k), &mut self.prompt),
+            },
             Overlay::Picker(task) => match (k.code, ctrl) {
                 (KeyCode::Esc, _) => self.overlay = Overlay::None,
                 (KeyCode::Enter, _) => self.submit_picker(task),

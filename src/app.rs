@@ -1,3 +1,5 @@
+//! Application state, overlay types, and the main TUI event loop.
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -34,13 +36,16 @@ pub(crate) mod form;
 pub use browser::{Browser, DirRow};
 pub use menu::Menu;
 pub use navigate::TreeRow;
+pub use overlay::{ConfirmAction, Overlay, PromptKind};
 pub use settings::{SETTINGS_SECTIONS, SettingKind, SettingsPage};
+mod clipboard;
 pub mod keymap;
 mod keys;
 mod markdown;
 mod menu;
 mod mouse;
 mod navigate;
+mod overlay;
 mod persist;
 mod picker;
 mod popup;
@@ -57,6 +62,9 @@ const UNDO_TRASH_WINDOW: Duration = Duration::from_secs(5);
 const WHEEL_STEP: usize = 3;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const TAG_POPUP_MAX: usize = 8;
+
+/// Collapse key of the `tags` section in the tree.
+pub const TAGS_KEY: &str = "tags";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
@@ -84,44 +92,6 @@ pub struct Tab {
     pub preview_scroll: u16,
     /// Largest useful `preview_scroll` for the last rendered width/height.
     pub preview_max: u16,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConfirmAction {
-    Purge(PathBuf),
-    /// Move these tasks to trash after the user confirms the count.
-    TrashMany(Vec<PathBuf>),
-    DeleteFolder(PathBuf),
-    RemoveRoot(usize),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PromptKind {
-    NewFolder(PathBuf),
-    RenameFolder(PathBuf),
-    /// Create `parent/<name>` from the folder browser and add it as a root.
-    NewRoot(PathBuf),
-    /// New-task template (settings page).
-    Template,
-    /// Path to a checklist / text file to turn into a batch create form.
-    IngestFile,
-}
-
-/// Collapse key of the `tags` section in the tree.
-pub const TAGS_KEY: &str = "tags";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Overlay {
-    None,
-    Confirm(ConfirmAction),
-    Prompt(PromptKind),
-    /// Move-task picker for the task at this path. Extra targets live in `move_targets`.
-    Picker(PathBuf),
-    /// Set or clear due date/time on the listed tasks. Blank fields are left alone.
-    Batch(form::BatchEdit),
-    Menu(Menu),
-    /// Folder browser (add root).
-    Browse,
 }
 
 /// Internal list drag (TUI mouse only; not desktop-native DnD).

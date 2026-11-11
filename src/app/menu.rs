@@ -1,13 +1,11 @@
 //! Right-click context menu: building, running, key handling.
+//!
+//! Task-target menus (tab, list row, editor) compose from shared builders so a
+//! new task action is added once and appears everywhere that targets a task.
 
 use super::*;
 
-pub(super) fn clipboard_text() -> Option<String> {
-    arboard::Clipboard::new()
-        .and_then(|mut c| c.get_text())
-        .ok()
-        .filter(|s| !s.is_empty())
-}
+pub(super) use super::clipboard::clipboard_text;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuAction {
@@ -62,30 +60,126 @@ fn item(label: &str, key: Option<char>, action: MenuAction) -> MenuItem {
     }
 }
 
+/// Which shared task actions to include for a task target.
+#[derive(Clone, Copy)]
+struct TaskMenu {
+    open: bool,
+    manage: bool,
+    copy_path: bool,
+}
+
+impl TaskMenu {
+    const TAB: Self = Self {
+        open: false,
+        manage: true,
+        copy_path: true,
+    };
+    const LIST: Self = Self {
+        open: true,
+        manage: true,
+        copy_path: true,
+    };
+    const EDITOR: Self = Self {
+        open: false,
+        manage: true,
+        copy_path: true,
+    };
+}
+
+fn task_items(path: PathBuf, trash: bool, which: TaskMenu) -> Vec<MenuItem> {
+    use MenuAction as A;
+    let mut items = Vec::new();
+    if which.open && !trash {
+        items.push(item(
+            "open in new tab",
+            Some('o'),
+            A::OpenPinned(path.clone()),
+        ));
+    }
+    if which.manage {
+        if trash {
+            items.push(item("restore", Some('r'), A::RestoreTask(path.clone())));
+            items.push(item(
+                "delete permanently…",
+                Some('d'),
+                A::PurgeTask(path.clone()),
+            ));
+        } else {
+            items.push(item(
+                "move to folder…",
+                Some('m'),
+                A::MoveTask(path.clone()),
+            ));
+            items.push(item("trash", Some('d'), A::TrashTask(path.clone())));
+        }
+    }
+    if which.copy_path {
+        items.push(item("copy path", Some('y'), A::CopyPath(path)));
+    }
+    items
+}
+
+fn tab_chrome_items(i: usize, pinned: bool) -> Vec<MenuItem> {
+    use MenuAction as A;
+    vec![
+        item("close", Some('w'), A::CloseTab(i)),
+        item("close others", None, A::CloseOthers(i)),
+        item("close all", None, A::CloseAll),
+        item(
+            if pinned {
+                "unpin (make preview)"
+            } else {
+                "pin"
+            },
+            Some('p'),
+            A::TogglePin(i),
+        ),
+    ]
+}
+
+fn editor_edit_items(preview: bool) -> Vec<MenuItem> {
+    use MenuAction as A;
+    let mut items = Vec::new();
+    if !preview {
+        items.push(item("cut", Some('x'), A::Cut));
+        items.push(item("copy", Some('c'), A::Copy));
+        items.push(item("paste", Some('v'), A::Paste));
+        items.push(item("insert tag…", Some('#'), A::InsertTag));
+    }
+    items.push(item(
+        if preview { "edit" } else { "preview" },
+        Some('l'),
+        A::TogglePreview,
+    ));
+    items
+}
+
+fn fold_item(has_children: bool, row: usize) -> MenuItem {
+    item(
+        if has_children {
+            "collapse / expand"
+        } else {
+            ""
+        },
+        Some(' '),
+        MenuAction::ToggleFold(row),
+    )
+}
+
 impl App {
     /// Build the right-click menu for whatever is under `pos`.
     pub(super) fn menu_at(&self, pos: Position) -> Vec<MenuItem> {
         use MenuAction as A;
         if let Some(&(i, _)) = self.hits.tabs.iter().find(|(_, r)| r.contains(pos)) {
             let tab = &self.tabs[i];
-            return vec![
-                item("close", Some('w'), A::CloseTab(i)),
-                item("close others", None, A::CloseOthers(i)),
-                item("close all", None, A::CloseAll),
-                item(
-                    if tab.pinned {
-                        "unpin (make preview)"
-                    } else {
-                        "pin"
-                    },
-                    Some('p'),
-                    A::TogglePin(i),
-                ),
-                item("copy path", Some('y'), A::CopyPath(tab.path.clone())),
-            ];
+            let trash = self.tab_in_trash(i);
+            let mut items = tab_chrome_items(i, tab.pinned);
+            items.extend(task_items(tab.path.clone(), trash, TaskMenu::TAB));
+            return items;
         }
         if let Some(i) = self.hits.tree_rows.iter().position(|r| r.contains(pos)) {
-            return match self.tree_rows.get(self.tree_offset + i) {
+            let row = self.tree_offset + i;
+            return match self.tree_rows.get(row) {
                 Some(TreeRow::Folder(f)) if self.is_root(&f.dir) => vec![
                     item(
                         "new task here",
@@ -94,15 +188,7 @@ impl App {
                     ),
                     item("new subfolder…", Some('N'), A::NewFolder(f.dir.clone())),
                     item("remove from todo-rs…", Some('D'), A::RemoveRoot(f.root)),
-                    item(
-                        if f.has_children {
-                            "collapse / expand"
-                        } else {
-                            ""
-                        },
-                        Some(' '),
-                        A::ToggleFold(self.tree_offset + i),
-                    ),
+                    fold_item(f.has_children, row),
                 ],
                 Some(TreeRow::Folder(f)) => vec![
                     item(
@@ -113,15 +199,7 @@ impl App {
                     item("new subfolder…", Some('N'), A::NewFolder(f.dir.clone())),
                     item("rename…", Some('R'), A::RenameFolder(f.dir.clone())),
                     item("delete", Some('D'), A::DeleteFolder(f.dir.clone())),
-                    item(
-                        if f.has_children {
-                            "collapse / expand"
-                        } else {
-                            ""
-                        },
-                        Some(' '),
-                        A::ToggleFold(self.tree_offset + i),
-                    ),
+                    fold_item(f.has_children, row),
                 ],
                 Some(TreeRow::Tag(t)) => vec![
                     item(
@@ -129,15 +207,7 @@ impl App {
                         Some('n'),
                         A::NewTaskTag(t.path.clone()),
                     ),
-                    item(
-                        if t.has_children {
-                            "collapse / expand"
-                        } else {
-                            ""
-                        },
-                        Some(' '),
-                        A::ToggleFold(self.tree_offset + i),
-                    ),
+                    fold_item(t.has_children, row),
                 ],
                 Some(TreeRow::All) => vec![
                     item("new task", Some('n'), A::NewTaskIn(None)),
@@ -151,35 +221,15 @@ impl App {
                 return Vec::new();
             };
             let path = self.active_tasks()[idx].path.clone();
-            return if self.filter == Filter::Trash {
-                vec![
-                    item("restore", Some('r'), A::RestoreTask(path.clone())),
-                    item("delete permanently…", Some('d'), A::PurgeTask(path.clone())),
-                    item("copy path", Some('y'), A::CopyPath(path)),
-                ]
-            } else {
-                vec![
-                    item("open in new tab", Some('o'), A::OpenPinned(path.clone())),
-                    item("move to folder…", Some('m'), A::MoveTask(path.clone())),
-                    item("trash", Some('d'), A::TrashTask(path.clone())),
-                    item("copy path", Some('y'), A::CopyPath(path)),
-                ]
-            };
+            let trash = self.filter == Filter::Trash;
+            return task_items(path, trash, TaskMenu::LIST);
         }
         if self.hits.editor.contains(pos) && !self.tabs.is_empty() {
             let preview = self.active_tab().is_some_and(|t| t.preview);
-            let mut items = Vec::new();
-            if !preview {
-                items.push(item("cut", Some('x'), A::Cut));
-                items.push(item("copy", Some('c'), A::Copy));
-                items.push(item("paste", Some('v'), A::Paste));
-                items.push(item("insert tag…", Some('#'), A::InsertTag));
-            }
-            items.push(item(
-                if preview { "edit" } else { "preview" },
-                Some('l'),
-                A::TogglePreview,
-            ));
+            let path = self.tabs[self.active].path.clone();
+            let trash = self.tab_in_trash(self.active);
+            let mut items = editor_edit_items(preview);
+            items.extend(task_items(path, trash, TaskMenu::EDITOR));
             return items;
         }
         // Empty space: list body, tab bar, status bar.
@@ -355,27 +405,6 @@ impl App {
                 self.persist_session();
             }
             A::Settings => self.open_settings(),
-        }
-    }
-
-    /// Copy text to the system clipboard (arboard), with OSC 52 as a fallback for remote terminals.
-    pub(super) fn copy_to_clipboard(&mut self, text: &str) {
-        if arboard::Clipboard::new()
-            .and_then(|mut c| c.set_text(text.to_string()))
-            .is_ok()
-        {
-            self.set_status(StatusKind::Info, "copied".into());
-            return;
-        }
-        use std::io::Write;
-        let encoded = base64(text.as_bytes());
-        let mut out = std::io::stdout();
-        match out
-            .write_all(format!("\x1b]52;c;{encoded}\x07").as_bytes())
-            .and_then(|()| out.flush())
-        {
-            Ok(()) => self.set_status(StatusKind::Info, "copied".into()),
-            Err(e) => self.fail("copy", e),
         }
     }
 

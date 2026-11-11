@@ -710,7 +710,7 @@ pub struct IngestLine {
     pub section: Option<String>,
 }
 
-/// True for common image extensions (ingest rejects these until OCR lands).
+/// True for common image extensions (routed through OCR in `ingest` when enabled).
 pub fn is_image_path(path: &std::path::Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
         matches!(

@@ -286,20 +286,8 @@ impl App {
                 }
                 match self.hits.overlay_row(pos) {
                     Some(0) => self.submit_prompt(kind),
-                    Some(1) => {
-                        self.overlay = if matches!(kind, PromptKind::NewRoot(_)) {
-                            Overlay::Browse
-                        } else {
-                            Overlay::None
-                        };
-                    }
-                    _ if !self.hits.overlay.contains(pos) => {
-                        self.overlay = if matches!(kind, PromptKind::NewRoot(_)) {
-                            Overlay::Browse
-                        } else {
-                            Overlay::None
-                        };
-                    }
+                    Some(1) => self.dismiss_prompt(&kind),
+                    _ if !self.hits.overlay.contains(pos) => self.dismiss_prompt(&kind),
                     _ => {}
                 }
             }
