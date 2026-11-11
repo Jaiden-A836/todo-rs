@@ -61,7 +61,7 @@ impl App {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match self.overlay.clone() {
             Overlay::Confirm(action) => match k.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
                     self.overlay = Overlay::None;
                     self.run_confirm(action);
                 }

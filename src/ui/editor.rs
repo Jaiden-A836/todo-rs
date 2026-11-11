@@ -385,9 +385,9 @@ fn draw_task_form(f: &mut Frame, app: &mut App, area: Rect) {
     }
     if y < area.bottom() {
         let hint = if form.batch {
-            " enter new row · ctrl+enter save · esc cancel"
+            " enter new row · click save · esc cancel"
         } else if form.field == FormField::Description {
-            " enter newline · ctrl+s save · esc cancel"
+            " enter newline · click save · esc cancel"
         } else {
             " enter save · tab next · ←/→ change · esc cancel"
         };

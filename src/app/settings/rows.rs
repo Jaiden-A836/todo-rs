@@ -204,6 +204,10 @@ impl App {
                     "wheel / drag",
                     "scroll · select text (copied on release)".into(),
                 ));
+                rows.push(info(
+                    "overlays / forms",
+                    "click yes/no · ok/cancel · save buttons".into(),
+                ));
                 rows.push(info("shift+drag", "the terminal's own selection".into()));
                 rows.push(info("drag the │ line", "resize the sidebar".into()));
                 rows.push(info(

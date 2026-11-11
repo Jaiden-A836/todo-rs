@@ -225,7 +225,7 @@ impl App {
         let n = form.rows.len();
         self.set_status(
             StatusKind::Info,
-            format!("ingest {n} from {} — review and ctrl+enter", path.display()),
+            format!("ingest {n} from {} — review and click save", path.display()),
         );
     }
 

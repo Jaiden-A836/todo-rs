@@ -34,12 +34,16 @@ pub(super) fn draw_confirm(
                 .unwrap_or_default()
         ),
     };
-    let yes = " y yes ";
-    let no = " n/esc no ";
-    let w = (question.chars().count() as u16 + 4)
-        .max(yes.len() as u16 + no.len() as u16 + 6)
-        .min(area.width);
-    let rect = centered(area, w, 4);
+    let yes = " enter / y · yes ";
+    let no = " n / esc · no ";
+    let w = area
+        .width
+        .min(56)
+        .max(yes.len() as u16 + no.len() as u16 + 6);
+    let wrap_w = (w as usize).saturating_sub(4).max(12);
+    let lines = wrap_text(&question, wrap_w);
+    let h = (lines.len() as u16 + 4).min(area.height);
+    let rect = centered(area, w, h);
     f.render_widget(Clear, rect);
     let block = Block::new()
         .borders(Borders::ALL)
@@ -50,18 +54,19 @@ pub(super) fn draw_confirm(
     f.render_widget(block, rect);
     hits.overlay = rect;
     hits.overlay_rows.clear();
-    f.render_widget(
-        Span::styled(
-            format!(
-                " {}",
-                truncate(&question, (inner.width as usize).saturating_sub(2))
-            ),
+    let text_h = inner.height.saturating_sub(2);
+    let mut para = Vec::with_capacity(lines.len());
+    for line in lines.iter().take(text_h as usize) {
+        para.push(Line::from(Span::styled(
+            format!(" {line}"),
             Style::new().fg(text_primary()),
-        ),
-        Rect::new(inner.x, inner.y, inner.width, 1),
+        )));
+    }
+    f.render_widget(
+        Paragraph::new(para),
+        Rect::new(inner.x, inner.y, inner.width, text_h),
     );
-    // Buttons on the second row: `y yes` (error-colored) and `esc no`.
-    let by = inner.y + 1;
+    let by = inner.y + text_h;
     let yes_rect = Rect::new(inner.x + 1, by, yes.len() as u16, 1);
     let no_rect = Rect::new(yes_rect.right() + 2, by, no.len() as u16, 1);
     f.render_widget(
@@ -98,17 +103,18 @@ pub(super) fn draw_prompt(
         PromptKind::Template => " new task template (\\n for newline) ".to_string(),
         PromptKind::IngestFile => " ingest file (.txt / .md / image) ".to_string(),
     };
-    let rect = centered(area, 60, 3);
+    let rect = centered(area, 60, 5);
     f.render_widget(Clear, rect);
-    let block = overlay_block(title, " enter ok · esc cancel ".into());
+    let block = overlay_block(title, " enter ok · esc cancel · or click ".into());
     let inner = block.inner(rect);
     f.render_widget(block, rect);
     hits.overlay = rect;
-    if inner.width < 3 || inner.height == 0 {
+    if inner.width < 3 || inner.height < 2 {
         return;
     }
-    let field = Rect::new(inner.x + 1, inner.y, inner.width - 2, 1);
+    let field = Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(2), 1);
     render_field(f, &mut app.prompt, field);
+    draw_prompt_buttons(f, inner, hits, "ok");
 }
 
 pub(super) fn draw_picker(
