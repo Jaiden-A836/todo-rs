@@ -44,9 +44,15 @@ install script installs those through Homebrew, apt, dnf, pacman, zypper, or apk
 
 ```bash
 todo-rs                  # open the TUI (asks where your tasks live, the first time)
-todo-rs ~/work-tasks      # open the TUI, adding (or reopening) that folder as a root
+todo-rs ~/todos           # open / add the recommended cross-device vault root
 todo-rs --dir /tmp/demo   # open a folder for this session only, without touching config
 ```
+
+The first-run default folder is `~/todos`. For cross-machine sync, keep that directory as a
+private Git clone (see [Jaiden-A836/todos](https://github.com/Jaiden-A836/todos) when using
+the companion vault) and pull/push between computers. `README.md` and similar repo docs in
+the vault root are ignored so they do not become tasks. App settings stay in the local
+`todo-rs` config directory and are not part of the vault.
 
 ## The basics
 

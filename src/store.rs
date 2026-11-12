@@ -61,6 +61,19 @@ pub fn is_md(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "md")
 }
 
+/// Repo/docs Markdown that must not become tasks when the vault is a Git clone.
+fn is_repo_meta_md(path: &Path) -> bool {
+    matches!(
+        file_name(path).to_ascii_lowercase().as_str(),
+        "readme.md"
+            | "license.md"
+            | "changelog.md"
+            | "contributing.md"
+            | "code_of_conduct.md"
+            | "security.md"
+    )
+}
+
 fn load_task(root: usize, path: &Path) -> Result<Task> {
     let text = fs::read_to_string(path)?;
     let meta = fs::metadata(path)?;
@@ -87,7 +100,7 @@ fn walk(root: usize, dir: &Path, tasks: &mut Vec<Task>, folders: &mut Vec<PathBu
         if ft.is_dir() {
             folders.push(path.clone());
             walk(root, &path, tasks, folders)?;
-        } else if ft.is_file() && is_md(&path) {
+        } else if ft.is_file() && is_md(&path) && !is_repo_meta_md(&path) {
             match load_task(root, &path) {
                 Ok(n) => tasks.push(n),
                 Err(e) => eprintln!("skipping {}: {e}", path.display()),
@@ -568,7 +581,7 @@ impl Store {
         let Some((root, in_trash)) = self.classify(path) else {
             return Reload::Ignored;
         };
-        if !is_md(path) {
+        if !is_md(path) || is_repo_meta_md(path) {
             return Reload::Rescan;
         }
         let list = if in_trash {
@@ -833,6 +846,18 @@ mod tests {
         titles.sort();
         assert_eq!(titles, ["Other", "Plan"]);
         assert!(store.folders.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn repo_meta_markdown_is_not_loaded_as_tasks() {
+        let dir = temp_dir();
+        fs::write(dir.join("README.md"), "# Vault docs\n").unwrap();
+        fs::write(dir.join("CHANGELOG.md"), "# Changes\n").unwrap();
+        fs::write(dir.join("real-task.md"), "# Real task\n").unwrap();
+        let store = load(&dir);
+        assert_eq!(store.tasks.len(), 1);
+        assert_eq!(store.tasks[0].title, "Real task");
         fs::remove_dir_all(&dir).unwrap();
     }
 
